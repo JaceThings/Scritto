@@ -34,10 +34,24 @@ export const STYLES = `
   .section {
     position: relative !important;
     display: inline-flex !important;
+    transform: none;
     will-change: transform;
     z-index: 1;
   }
+  /*
+   * The host is an inline-flex box, so its baseline is taken from its first
+   * section. A section holding no characters has no text baseline, and the
+   * synthesized one (its bottom edge) misaligns the whole value against the
+   * text around it until a render happens to put a character in the prefix.
+   * A zero-width space keeps every section on a real text baseline.
+   */
+  .section::before {
+    content: "\\200B";
+  }
   .char {
     display: inline-block !important;
+    opacity: 1;
+    transform: none;
+    filter: none;
     white-space: pre !important;
   }`

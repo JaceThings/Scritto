@@ -1,5 +1,16 @@
 import type { NumericTextOptions, Transition, Trend, Value } from './types'
-import { ServerSafeHTMLElement, createEl, getRect, cancelAnim, BROWSER, flip, isReducedMotion, diff } from './helpers'
+import {
+  ServerSafeHTMLElement,
+  createEl,
+  getRect,
+  BROWSER,
+  flip,
+  isReducedMotion,
+  diff,
+  reconcileChildren,
+  resetAnim,
+  finishIdentityAnim,
+} from './helpers'
 import { CONFIG, DEFAULT_TRANSITION, SPACE, STYLES } from './const'
 
 let styleSheet: CSSStyleSheet
@@ -43,6 +54,12 @@ class NumericText extends ServerSafeHTMLElement {
     this._render(false)
   }
 
+  disconnectedCallback() {
+    // Do not retain animations or absolutely-positioned exit groups while the
+    // host is detached. connectedCallback() will render the current value.
+    this._resetActiveAnimations()
+  }
+
   get value() {
     return this._value
   }
@@ -68,31 +85,36 @@ class NumericText extends ServerSafeHTMLElement {
   }
 
   private _render(animate: boolean) {
-    const { prefixCount, suffixCount, middleLabels } = diff(this._chars, this._value)
+    const { prefixCount, suffixCount, labels } = diff(this._chars, this._value)
 
-    const newMiddleLen = middleLabels.length
+    // A reconnect or an option-only first render can reach here with no value
+    // change. Preserve the nodes, but settle any animations left by a detach or
+    // a delayed finish callback before returning.
+    if (prefixCount === this._chars.length && prefixCount === labels.length) {
+      this._resetActiveAnimations()
+      return
+    }
+
+    const newMiddleLen = labels.length - prefixCount - suffixCount
     const oldSuffixStart = this._chars.length - suffixCount
-    const totalLen = prefixCount + newMiddleLen + suffixCount
+    const totalLen = labels.length
+    const newSuffixStart = prefixCount + newMiddleLen
 
     if (!animate) {
-      const nextChars = new Array(totalLen)
-      const newSuffixStart = prefixCount + newMiddleLen
+      this._resetActiveAnimations()
+      const nextChars = new Array<HTMLElement>(totalLen)
 
       for (let i = 0; i < prefixCount; i++) nextChars[i] = this._chars[i]
       for (let i = 0; i < newMiddleLen; i++) {
-        nextChars[prefixCount + i] = createEl('span', 'char', middleLabels[i])
+        nextChars[prefixCount + i] = createEl('span', 'char', labels[prefixCount + i])
       }
       for (let i = 0; i < suffixCount; i++) {
         nextChars[newSuffixStart + i] = this._chars[oldSuffixStart + i]
       }
 
-      for (let i = prefixCount; i < oldSuffixStart; i++) {
-        this._chars[i].remove()
-      }
-
-      this._prefix.replaceChildren(...nextChars.slice(0, prefixCount))
-      this._middle.replaceChildren(...nextChars.slice(prefixCount, newSuffixStart))
-      this._suffix.replaceChildren(...nextChars.slice(newSuffixStart))
+      reconcileChildren(this._prefix, nextChars, 0, prefixCount)
+      reconcileChildren(this._middle, nextChars, prefixCount, newSuffixStart)
+      reconcileChildren(this._suffix, nextChars, newSuffixStart, totalLen)
 
       this._chars = nextChars
       return
@@ -105,6 +127,7 @@ class NumericText extends ServerSafeHTMLElement {
       trend = !isNaN(c) && !isNaN(p) ? (c > p ? 1 : -1) : 1
     }
 
+    // Read the complete old layout before any DOM/style writes.
     const oldPrefixRect = getRect(this._prefix)
     const oldMiddleRect = getRect(this._middle)
     const oldSuffixRect = getRect(this._suffix)
@@ -120,21 +143,26 @@ class NumericText extends ServerSafeHTMLElement {
       else exitingX = parentRect.left + exitingAnchor.offsetLeft
     }
 
-    const nextChars = new Array(totalLen)
-    const exitingNodes = []
+    // Current characters can be retained as the next prefix/suffix. Cancelling
+    // them would remove an animation that baseline still exposes in-flight and
+    // can synchronously mutate exit-group bookkeeping. They have no inline
+    // animation styles, so reuse does not carry stale geometry; their old fill
+    // effect is harmless until it is replaced or finishes at identity.
+
+    const nextChars = new Array<HTMLElement>(totalLen)
+    const exitingNodes = new Array<HTMLElement>(oldSuffixStart - prefixCount)
     for (let i = 0; i < prefixCount; i++) nextChars[i] = this._chars[i]
     for (let i = prefixCount; i < oldSuffixStart; i++) {
-      exitingNodes.push(this._chars[i])
+      exitingNodes[i - prefixCount] = this._chars[i]
     }
 
-    const newMiddleNodes = new Array(newMiddleLen)
+    const newMiddleNodes = new Array<HTMLElement>(newMiddleLen)
     for (let i = 0; i < newMiddleLen; i++) {
-      const el = createEl('span', 'char', middleLabels[i])
+      const el = createEl('span', 'char', labels[prefixCount + i])
       newMiddleNodes[i] = el
       nextChars[prefixCount + i] = el
     }
 
-    const newSuffixStart = prefixCount + newMiddleLen
     for (let i = 0; i < suffixCount; i++) {
       nextChars[newSuffixStart + i] = this._chars[oldSuffixStart + i]
     }
@@ -142,8 +170,7 @@ class NumericText extends ServerSafeHTMLElement {
     if (exitingNodes.length) {
       const group = createEl('span')
       group.toggleAttribute('inert', true)
-
-      for (const node of exitingNodes) group.appendChild(node)
+      for (let i = 0; i < exitingNodes.length; i++) group.appendChild(exitingNodes[i])
 
       const newExitEntry = [group, exitingX] as [HTMLElement, number]
       this._exitingChars.push(newExitEntry)
@@ -157,27 +184,29 @@ class NumericText extends ServerSafeHTMLElement {
           node.remove()
           if (--active === 0) {
             group.remove()
-            const idx = this._exitingChars.indexOf(newExitEntry!)
+            const idx = this._exitingChars.indexOf(newExitEntry)
             if (idx !== -1) this._exitingChars.splice(idx, 1)
           }
         })
       }
     }
 
-    this._prefix.replaceChildren(...nextChars.slice(0, prefixCount))
-    this._middle.replaceChildren(...newMiddleNodes)
-    this._suffix.replaceChildren(...nextChars.slice(newSuffixStart))
+    reconcileChildren(this._prefix, nextChars, 0, prefixCount)
+    reconcileChildren(this._middle, nextChars, prefixCount, newSuffixStart)
+    reconcileChildren(this._suffix, nextChars, newSuffixStart, totalLen)
     this._chars = nextChars
 
-    cancelAnim(this._prefix)
-    cancelAnim(this._suffix)
+    resetAnim(this._prefix)
+    resetAnim(this._suffix)
+
+    // One style/layout flush serves both post-mutation reads.
     const newPrefixRect = getRect(this._prefix)
     const newSuffixRect = getRect(this._suffix)
 
     const exitingEdge = this._isRTL ? newPrefixRect.right : newPrefixRect.left
-    for (const [el, x] of this._exitingChars) {
-      const newX = x - exitingEdge
-      el.style.transform = `translateX(${newX}px)`
+    for (let i = 0; i < this._exitingChars.length; i++) {
+      const [el, x] = this._exitingChars[i]
+      el.style.transform = `translateX(${x - exitingEdge}px)`
     }
 
     const enterStagger = this._getStagger(newMiddleNodes)
@@ -188,8 +217,25 @@ class NumericText extends ServerSafeHTMLElement {
     const pDx = this._getEdgeDx(oldPrefixRect, newPrefixRect, oldMiddleRect, true)
     const sDx = this._getEdgeDx(oldSuffixRect, newSuffixRect, oldMiddleRect, false)
 
-    flip(this._prefix, pDx, this.transition)
-    flip(this._suffix, sDx, this.transition)
+    flip(this._prefix, pDx, this.transition, true)
+    flip(this._suffix, sDx, this.transition, true)
+  }
+
+  private _resetActiveAnimations() {
+    resetAnim(this._prefix)
+    resetAnim(this._suffix)
+    for (let i = 0; i < this._chars.length; i++) resetAnim(this._chars[i])
+
+    // Exit nodes are no longer in _chars. Explicitly cancel and remove them so
+    // a reconnect or a non-animated/no-op render cannot leave an inert orphan.
+    const exitingChars = this._exitingChars
+    this._exitingChars = []
+    for (let i = 0; i < exitingChars.length; i++) {
+      const group = exitingChars[i][0]
+      const nodes = group.querySelectorAll<HTMLElement>('.char')
+      for (let j = 0; j < nodes.length; j++) resetAnim(nodes[j])
+      group.remove()
+    }
   }
 
   private _getStagger(nodes: HTMLElement[]) {
@@ -222,21 +268,36 @@ class NumericText extends ServerSafeHTMLElement {
     const m = isOut ? -1 : 1
     const transform = `translateY(${m * trend * CONFIG.y}em) scale(${CONFIG.scale}) rotateZ(${CONFIG.rotate}deg)`
     const filter = `blur(${CONFIG.blur}em)`
+    const frames: PropertyIndexedKeyframes = {
+      opacity: isOut ? 0 : [0, 1],
+      transform: isOut ? transform : [transform, ''],
+      filter: isOut ? filter : [filter, ''],
+    }
 
-    const anim = el.animate(
-      {
-        opacity: isOut ? 0 : [0, 1],
-        transform: isOut ? transform : [transform, ''],
-        filter: isOut ? filter : [filter, ''],
-      },
-      {
-        duration: this.transition.duration,
-        easing: this.transition.easing,
-        fill: 'both',
-        delay,
-      },
-    )
-    if (onFinish) anim.onfinish = onFinish
+    const anim = el.animate(frames, {
+      duration: this.transition.duration,
+      easing: this.transition.easing,
+      fill: 'both',
+      delay,
+    })
+    if (onFinish) {
+      // A cancelled exit must account for its node too; otherwise the group's
+      // active count never reaches zero and its absolute-positioned glyphs can
+      // survive indefinitely. Guard against engines dispatching both events.
+      let cleaned = false
+      const cleanup = () => {
+        if (cleaned) return
+        cleaned = true
+        onFinish()
+      }
+      anim.onfinish = cleanup
+      anim.oncancel = cleanup
+    } else {
+      // Enter animations end at the explicit identity styles in STYLES. Keep
+      // fill:both for stagger delays, then release the effect without resolving
+      // and committing old composited geometry.
+      anim.onfinish = finishIdentityAnim
+    }
   }
 }
 
