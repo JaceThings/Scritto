@@ -165,7 +165,7 @@ Issues and PRs welcome.
 
 The [wiki](https://github.com/JaceThings/Scritto/wiki) has the rest. Start with [recipes](https://github.com/JaceThings/Scritto/wiki/Recipes) for working code by task, or the [glossary](https://github.com/JaceThings/Scritto/wiki/Glossary) if a page uses a word you do not recognise. Then: [how the roll works](https://github.com/JaceThings/Scritto/wiki/How-the-Roll-Works), [what SwiftUI does](https://github.com/JaceThings/Scritto/wiki/What-SwiftUI-Does) and the two places we differ, [sixty-five measured cases](https://github.com/JaceThings/Scritto/wiki/Measured-Cases), [timing](https://github.com/JaceThings/Scritto/wiki/Timing), [flow](https://github.com/JaceThings/Scritto/wiki/Flow), [edges](https://github.com/JaceThings/Scritto/wiki/Edges), the [API](https://github.com/JaceThings/Scritto/wiki/API) and [testing](https://github.com/JaceThings/Scritto/wiki/Testing).
 
-Based on [numeric-text](https://github.com/shizukushq/numeric-text) by shizukushq (MIT).
+Based on [numeric-text](https://github.com/yokaiqq/numeric-text) by yokaiqq (MIT).
 
 ---
 

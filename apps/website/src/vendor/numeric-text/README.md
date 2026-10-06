@@ -1,7 +1,7 @@
 # numeric-text (vendored)
 
 Unmodified copy of `packages/core/src` from
-[shizukushq/numeric-text](https://github.com/shizukushq/numeric-text) at
+[yokaiqq/numeric-text](https://github.com/yokaiqq/numeric-text) at
 `bea3fc5` (2026-03-27), the upstream this repo forked. MIT, same copyright
 holder as this repo's own LICENSE.
 
