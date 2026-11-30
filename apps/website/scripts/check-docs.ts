@@ -39,8 +39,8 @@ const results = await page.evaluate(async () => {
   el.value = 'A'
   out.push({
     page: 'API',
-    says: 'scrittochange fires before then after on a real change',
-    ok: (await phases(() => el.update('B'))).join() === 'before,after',
+    says: 'scrittochange fires before, commit, then after on a real change',
+    ok: (await phases(() => el.update('B'))).join() === 'before,commit,after',
   })
 
   el.value = 'same'

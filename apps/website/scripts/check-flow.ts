@@ -117,12 +117,23 @@ const install = () => {
       }))
     return {
       words: words.length,
-      hidden: words
-        .filter((word) => word.style.visibility === 'hidden')
-        .map((word) => {
-          const rect = word.getBoundingClientRect()
-          return { top: rect.top - box.top, left: rect.left - box.left }
-        }),
+      hidden: [
+        ...words
+          .filter((word) => word.style.visibility === 'hidden')
+          .map((word) => {
+            const rect = word.getBoundingClientRect()
+            return { top: rect.top - box.top, left: rect.left - box.left }
+          }),
+        // A value changing line is handed off like a word, its ghosts pinned
+        // at the line box its first word sits in.
+        ...hostsIn(flow)
+          .filter((host) => host.style.visibility === 'hidden')
+          .map((host) => {
+            const line = host.shadowRoot?.querySelector('.section .word')?.getBoundingClientRect()
+            const rect = host.getClientRects()[0] ?? host.getBoundingClientRect()
+            return { top: (line ?? rect).top - box.top, left: rect.left - box.left }
+          }),
+      ],
       offGridWords: words
         .filter((word) => offGrid(word.getBoundingClientRect().top - box.top, grid))
         .slice(0, 6)
@@ -273,8 +284,8 @@ const install = () => {
         return {
           ghosts: ghostsIn(flow).length,
           clipChildren: clip?.childElementCount ?? 0,
-          hidden: words.filter(
-            (word) => word.style.visibility === 'hidden' || getComputedStyle(word).visibility === 'hidden',
+          hidden: [...words, ...hostsIn(flow)].filter(
+            (el) => el.style.visibility === 'hidden' || getComputedStyle(el).visibility === 'hidden',
           ).length,
           transformed: words.filter((word) => word.style.transform).length,
           anims: animsOf(flow).length,

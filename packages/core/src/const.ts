@@ -42,6 +42,13 @@ export const blockSlackPx = (el: HTMLElement) => (parseFloat(getComputedStyle(el
 /** Room the band keeps beyond the ink it fades, so no edge but that one cuts it. */
 const ROOM = 'var(--scritto-exit-room, 0px)'
 
+/**
+ * The slack a flow pins past a host's content, set only while it pins. The
+ * next word starts that far inside the box, so the flow's band fades the ink
+ * out before it rather than over it.
+ */
+export const FLOW_SLACK_VAR = '--scritto-flow-slack'
+
 /** How far the wipe below has swept across a line's ink, animated per group. */
 export const WIPE_VAR = '--scritto-exit-wipe'
 const WIPE = `var(${WIPE_VAR}, 0px)`
@@ -65,20 +72,29 @@ const mask = (stops: string, overscale = false) =>
  * fading, and its children start at that room to keep their place.
  */
 const clipRules = () => {
-  const sides: [value: string, start: boolean, end: boolean][] = [
-    ['', false, true],
-    ['end', false, true],
-    ['start', true, false],
-    ['both', true, true],
+  const sides: [value: string, start: boolean, end: boolean, inset: string][] = [
+    ['', false, true, ` - var(${FLOW_SLACK_VAR}, 0px)`],
+    ['end', false, true, ''],
+    ['start', true, false, ''],
+    ['both', true, true, ''],
   ]
   return sides
-    .flatMap(([value, start, end]) =>
+    .flatMap(([value, start, end, inset]) =>
       [false, true].map((rtl) => {
         const host = `[data-shrink-clip='${value}']${rtl ? ':dir(rtl)' : ''}`
         const [left, right] = rtl ? [end, start] : [start, end]
+        // Only the end side is inset, and the end is the left one in RTL.
+        const leftInset = rtl && inset ? inset.replace(' - ', ' + ') : ''
+        const rightInset = rtl ? '' : inset
         const stops = [
-          left ? `transparent ${ROOM}, #000 calc(${ROOM} + ${EDGE_FADE})` : '#000 0',
-          right ? `#000 calc(100% - ${ROOM} - ${EDGE_FADE}), transparent calc(100% - ${ROOM})` : '#000 100%',
+          left
+            ? leftInset
+              ? `transparent calc(${ROOM}${leftInset}), #000 calc(${ROOM}${leftInset} + ${EDGE_FADE})`
+              : `transparent ${ROOM}, #000 calc(${ROOM} + ${EDGE_FADE})`
+            : '#000 0',
+          right
+            ? `#000 calc(100% - ${ROOM}${rightInset} - ${EDGE_FADE}), transparent calc(100% - ${ROOM}${rightInset})`
+            : '#000 100%',
         ].join(', ')
         // Overscaled vertically: the band only ever cuts horizontally, so a
         // descender or a blurred glyph reaching past the box keeps its ink.
@@ -112,6 +128,22 @@ const wipeRules = () =>
   .exits > [inert][data-wipe]${rtl ? ':dir(rtl)' : ''} {${mask(stops)}
     padding: ${BLOCK_SLACK}em !important;
     margin: -${BLOCK_SLACK}em !important;
+  }`
+    })
+    .join('') + startWipeRules()
+
+/**
+ * The same wipe from the other side, for ink a kept run crosses on its way
+ * towards the end: the run's trailing side is the start of what it covers.
+ */
+const startWipeRules = () =>
+  [false, true]
+    .map((rtl) => {
+      const stops = rtl
+        ? `#000 0, #000 calc(100% - ${WIPE} - ${EDGE_FADE}), transparent calc(100% - ${WIPE})`
+        : `transparent ${WIPE}, #000 calc(${WIPE} + ${EDGE_FADE}), #000 100%`
+      return `
+  .exits > [inert][data-wipe='start']${rtl ? ':dir(rtl)' : ''} {${mask(stops)}
   }`
     })
     .join('')

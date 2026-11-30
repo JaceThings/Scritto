@@ -1,8 +1,13 @@
-import { BROWSER, ServerSafeHTMLElement, visibleClip } from './helpers'
-import { SHRINK_EASING, WIDTH_ANIM, edgeSlackPx } from './const'
+import { BROWSER, ServerSafeHTMLElement, onClock, shrinkEase, visibleClip } from './helpers'
+import { FLOW_SLACK_VAR, SHRINK_EASING, WIDTH_ANIM, edgeSlackPx } from './const'
 import type { Transition } from './types'
 
-export type ScrittoChangeDetail = { phase: 'before' | 'after'; animate: boolean }
+/**
+ * `before` comes ahead of anything being read, `commit` once the new values are
+ * laid out and before any of them is measured, which is where a page changes the
+ * layout around them, and `after` once each host has planned its roll.
+ */
+export type ScrittoChangeDetail = { phase: 'before' | 'commit' | 'after'; animate: boolean }
 
 type FlowHost = HTMLElement & {
   transition: Transition
@@ -11,14 +16,30 @@ type FlowHost = HTMLElement & {
   _exitsWrapped?: () => boolean
   _clearBand?: () => void
   _holdWrap?: (held: boolean) => void
+  _snapshot?: () => Node[]
+  _ghostOf?: (ink: Node[]) => HTMLElement
+  _lineStart?: () => HTMLElement | null
+  _inkTrack?: () => { travel: number[]; total: number } | null
+  _retime?: (easing: string) => void
 }
 type Box = { left: number; top: number; width: number; height: number }
+/** A host as it read before the change: its ink, and the line box that ink starts on. */
+type Seen = { ink: Node[]; at: Box }
+/** How far the words keeping each line travel, by the line's top. */
+type Travel = Map<number, number[]>
+/** Everything the two reads placed, words and hosts, in reading order. */
+type Item = { el: HTMLElement; a: Box; b: Box; moved: boolean }
+type Lines = { lineH: number; wrapped: boolean[]; arriving: Travel; departing: Travel; items: Item[] }
+type Pad = { left: number; right: number }
 
 const isFlowHost = (el: EventTarget | null): el is FlowHost => el instanceof HTMLElement && 'transition' in el
 type Play = (el: HTMLElement, frames: Keyframe[], done?: () => void) => Animation
 
 /** Roughly a word space, so a ghost never fades on top of its old neighbour. */
 const GAP = 6
+
+/** Samples of the pace a flow takes when a widening host's ink sets it. */
+const PACE_STEPS = 32
 
 /** So the teardown backstop lands after the last frame, not on it. */
 const SETTLE_SLACK = 50
@@ -38,6 +59,13 @@ const boxOf = (el: HTMLElement, origin: DOMRect, insetX: number, insetY: number)
     width: rect.width,
     height: rect.height,
   }
+}
+
+/** A word's own styles are its place in the line, which a ghost does not have. */
+const copyOf = (word: HTMLElement) => {
+  const copy = word.cloneNode(true) as HTMLElement
+  copy.removeAttribute('style')
+  return copy
 }
 
 const lowerBound = (words: HTMLElement[], target: number) => {
@@ -103,6 +131,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   private _anims: Animation[] = []
   private _first: Box[] = []
   private _fromBox = new Map<FlowHost, Box>()
+  private _fromInk = new Map<FlowHost, Seen>()
   private _hosts = new Set<FlowHost>()
   private _wordEls: HTMLElement[] = []
   private _insetX = 0
@@ -111,6 +140,9 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   private _pending = new Set<FlowHost>()
   private _last: Box[] = []
   private _toBox = new Map<FlowHost, Box>()
+  private _toAt = new Map<FlowHost, Box>()
+  private _fromPad: Pad = { left: 0, right: 0 }
+  private _toPad: Pad = { left: 0, right: 0 }
   private _lo = 0
   private _hi = 0
   private _touched: HTMLElement[] = []
@@ -200,20 +232,58 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     this._lo = lo
     this._hi = hi
     this._first = this._measureSlice(lo, hi)
+    this._fromPad = this._padOf()
     this._fromBox.clear()
-    for (const host of this._pending) this._fromBox.set(host, this._boxOf(host))
+    this._fromInk.clear()
+    for (const host of this._pending) {
+      this._fromBox.set(host, this._boxOf(host))
+      // Taken now: by the time the flow knows the host changed line, its old
+      // value is gone.
+      const ink = host._snapshot?.()
+      if (ink) this._fromInk.set(host, { ink, at: this._lineBoxOf(host) })
+    }
   }
 
   _measureLast() {
     if (!this._pending.size) return false
     this._last = this._measureSlice(this._lo, this._hi)
+    this._toPad = this._padOf()
     this._toBox.clear()
-    for (const host of this._pending) this._toBox.set(host, this._boxOf(host))
+    this._toAt.clear()
+    for (const host of this._pending) {
+      this._toBox.set(host, this._boxOf(host))
+      if (this._fromInk.has(host)) this._toAt.set(host, this._lineBoxOf(host))
+    }
     return true
   }
 
   private _boxOf(el: HTMLElement) {
     return boxOf(el, this.getBoundingClientRect(), this._insetX, this._insetY)
+  }
+
+  private _padOf(): Pad {
+    const css = getComputedStyle(this)
+    return { left: parseFloat(css.paddingLeft) || 0, right: parseFloat(css.paddingRight) || 0 }
+  }
+
+  /**
+   * The gutters sit past the text, not past the box: a flow sized by its
+   * padding would otherwise let a ghost travel far beyond the words before any
+   * fade reached it. Either read's text counts, so nothing standing is cut.
+   */
+  private _fitClip() {
+    const left = Math.min(this._fromPad.left, this._toPad.left)
+    const right = Math.min(this._fromPad.right, this._toPad.right)
+    this._clip.style.left = left ? `calc(${left}px - ${GUTTER})` : `-${GUTTER}`
+    this._clip.style.right = right ? `calc(${right}px - ${GUTTER})` : `-${GUTTER}`
+  }
+
+  /** Where a ghost of the host has to sit for its glyphs to land on theirs. */
+  private _lineBoxOf(host: FlowHost) {
+    const start = host._lineStart?.()
+    const box = this._boxOf(start ?? host)
+    if (!start) return box
+    return { ...box, left: this._boxOf(host).left }
   }
 
   // Not the measured slice: it moves with the scroll, so a word can fall outside
@@ -232,6 +302,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     for (const anim of host.getAnimations()) if (anim.id === WIDTH_ANIM) anim.cancel()
     host.style.width = ''
     host.style.marginInlineEnd = ''
+    host.style.removeProperty(FLOW_SLACK_VAR)
     host.style.display = ''
     host.style.textAlign = ''
     // Ghosts outlive the box's transition and the band is theirs, so the host
@@ -273,26 +344,54 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     for (const host of hosts) {
       duration = Math.max(duration, host.transition.duration + (host._exitTailMs?.() ?? 0))
     }
-    const t0 = document.timeline.currentTime
     // The edge's ease, not the roll's spring, which would outrun the shrink.
+    const easing = this._paceOf(hosts, duration)
+    if (easing !== SHRINK_EASING) for (const host of hosts) host._retime?.(easing)
     const play: Play = (el, frames, done) => {
-      const anim = el.animate(frames, { duration, easing: SHRINK_EASING, fill: 'forwards' })
-      if (t0 !== null) anim.startTime = t0
+      const anim = onClock(el.animate(frames, { duration, easing, fill: 'forwards' }))
       this._run(anim, gen, done)
       return anim
     }
 
-    const clipped = this._playHosts(hosts, play)
-    this._playWords(play)
+    this._fitClip()
+    const travel = this._lineTravel(hosts)
+    const clipped = this._playHosts(hosts, play, travel)
+    this._playWords(play, travel)
     if (!this._anims.length && !clipped) return
     this._settleTimer = setTimeout(this._settle, duration + SETTLE_SLACK, gen)
   }
 
-  private _playHosts(hosts: FlowHost[], play: Play) {
+  /**
+   * Everything here moves between two layouts on one shared pace, which is what
+   * keeps it all in step. A host widening around arriving ink needs the box to
+   * have room before that ink reads, so the pace is never behind any such host.
+   */
+  private _paceOf(hosts: FlowHost[], duration: number) {
+    const tracks = hosts.map((host) => host._inkTrack?.()).filter((track) => !!track)
+    if (!tracks.length || duration <= 0) return SHRINK_EASING
+    const at = (track: { travel: number[]; total: number }, ms: number) => {
+      const x = (ms / track.total) * (track.travel.length - 1)
+      if (x >= track.travel.length - 1) return 1
+      const i = Math.floor(x)
+      return track.travel[i] + (track.travel[i + 1] - track.travel[i]) * (x - i)
+    }
+    const points: number[] = []
+    for (let k = 0; k <= PACE_STEPS; k++) {
+      const u = k / PACE_STEPS
+      let p = shrinkEase(u)
+      for (const track of tracks) p = Math.max(p, at(track, u * duration))
+      points.push(Math.round(Math.min(p, 1) * 1e4) / 1e4)
+    }
+    points[0] = 0
+    points[PACE_STEPS] = 1
+    return `linear(${points.join(', ')})`
+  }
+
+  private _playHosts(hosts: FlowHost[], play: Play, travel: Lines) {
     let clipped = false
     for (const host of hosts) {
       if (this._armBand(host)) clipped = true
-      this._slideHost(host, play)
+      this._slideHost(host, play, travel)
       this._pinWidth(host, play)
     }
     return clipped
@@ -328,12 +427,19 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   }
 
   /** The box already sits where it ends up, but a line that re-centred slides in from where it was. */
-  private _slideHost(host: FlowHost, play: Play) {
+  private _slideHost(host: FlowHost, play: Play, travel: Lines) {
     const from = this._fromBox.get(host)
     const to = this._toBox.get(host)
     if (!from || !to) return
-    // A host that changed line does not fly there.
-    if (Math.abs(from.top - to.top) >= Math.min(from.height, to.height) * 0.5) return
+    // A host that changed line does not fly there: it is handed off like a word.
+    if (Math.abs(from.top - to.top) >= Math.min(from.height, to.height) * 0.5) {
+      const seen = this._fromInk.get(host)
+      const at = this._toAt.get(host)
+      const ink = host._snapshot?.()
+      if (!seen || !at || !ink || !host._ghostOf) return
+      this._handOff(host, host._ghostOf(seen.ink), seen.at, host._ghostOf(ink), at, play, travel)
+      return
+    }
     const shift = this._rtl ? from.left + from.width - (to.left + to.width) : from.left - to.left
     if (Math.abs(shift) < 0.5) return
     host.style.transform = `translateX(${shift}px)`
@@ -355,6 +461,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     host.style.display = 'inline-block'
     // The end margin takes the mask's slack back out of the layout.
     const slack = edgeSlackPx(host)
+    host.style.setProperty(FLOW_SLACK_VAR, `${slack}px`)
     host.style.width = `${fromW + slack}px`
     host.style.marginInlineEnd = `${toW - fromW - slack}px`
     // The glyphs were placed against the final layout, so hold them there.
@@ -370,42 +477,154 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     anim.id = WIDTH_ANIM
   }
 
-  /**
-   * A word keeping its line slides along it. One changing line hands off between
-   * two ghosts, since flying it diagonally drags the eye through unrelated text.
-   */
-  private _playWords(play: Play) {
+  /** How far the words keeping each line travel, read off the two measurements. */
+  private _lineTravel(hosts: FlowHost[]): Lines {
     const { _first: first, _last: last, _wordEls: words, _lo: lo } = this
     const lineH = first[0]?.height || 1
     const wrapped = first.map((a, i) => !!last[i] && Math.abs(last[i].top - a.top) >= lineH * 0.5)
-    // How far the words keeping each line travel. A ghost held at a fixed offset
-    // sits still while its line moves under it, so it travels with the line instead.
-    const arriving = new Map<number, number[]>()
-    const departing = new Map<number, number[]>()
-    const note = (by: Map<number, number[]>, line: number, dx: number) => {
+    // A ghost held at a fixed offset sits still while its line moves under it,
+    // so it travels with the line instead.
+    const arriving: Travel = new Map()
+    const departing: Travel = new Map()
+    const note = (by: Travel, line: number, dx: number) => {
       const seen = by.get(line)
       if (seen) seen.push(dx)
       else by.set(line, [dx])
     }
+    const items: Item[] = []
     for (let i = 0; i < first.length; i++) {
+      if (!last[i]) continue
+      items.push({ el: words[lo + i], a: first[i], b: last[i], moved: wrapped[i] })
       if (wrapped[i]) continue
       const dx = first[i].left - last[i].left
       note(arriving, Math.round(last[i].top), dx)
       note(departing, Math.round(first[i].top), dx)
     }
-    const median = (xs: number[]) => [...xs].sort((x, y) => x - y)[xs.length >> 1]
-
-    const gutterPx = this.getBoundingClientRect().left - this._clip.getBoundingClientRect().left
-    const pin = (word: HTMLElement, at: Box) => {
-      const ghost = word.cloneNode(true) as HTMLElement
-      ghost.dataset.wrapGhost = ''
-      ghost.removeAttribute('data-word')
-      ghost.setAttribute('aria-hidden', 'true')
-      ghost.style.cssText = `position:absolute;left:${at.left + gutterPx}px;top:${at.top}px;margin:0`
-      this._clip.append(ghost)
-      return ghost
+    for (const host of hosts) {
+      const a = this._fromBox.get(host)
+      const b = this._toBox.get(host)
+      if (!a || !b) continue
+      items.push({ el: host, a, b, moved: Math.abs(a.top - b.top) >= Math.min(a.height, b.height) * 0.5 })
     }
+    if (hosts.length) {
+      items.sort((x, y) => (x.el.compareDocumentPosition(y.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
+    }
+    return { lineH, wrapped, arriving, departing, items }
+  }
 
+  /**
+   * How far a ghost travels: with the nearest thing keeping the line it is on,
+   * by the edge that faces it, so the two never cross. A word beside a value
+   * that changes width moves by that value's edge, not by the line as a whole.
+   */
+  private _travelOf(el: HTMLElement, items: Item[], entering: boolean, down: boolean) {
+    const at = items.findIndex((item) => item.el === el)
+    if (at < 0) return null
+    const mine = entering ? items[at].b : items[at].a
+    const box = (item: Item) => (entering ? item.b : item.a)
+    const sameLine = (x: Box, y: Box) =>
+      Math.min(x.top + x.height, y.top + y.height) - Math.max(x.top, y.top) > Math.min(x.height, y.height) * 0.5
+    // Arriving at the start of a line it follows what comes after it; at the
+    // end, what comes before. Leaving is the mirror.
+    const forward = entering === down
+    for (const step of forward ? [1, -1] : [-1, 1]) {
+      for (let i = at + step; i >= 0 && i < items.length; i += step) {
+        const item = items[i]
+        if (!sameLine(box(item), mine)) break
+        if (item.moved) continue
+        const { a, b } = item
+        const after = step > 0
+        // The facing edge: a start for what follows, an end for what precedes.
+        const end = after === this._rtl
+        return end ? a.left + a.width - (b.left + b.width) : a.left - b.left
+      }
+    }
+    return null
+  }
+
+  /** The clip is wider than the flow by its gutter, and ghosts are placed in it. */
+  private _gutterPx() {
+    return this.getBoundingClientRect().left - this._clip.getBoundingClientRect().left
+  }
+
+  private _pin(ghost: HTMLElement, at: Box, gutterPx: number) {
+    ghost.dataset.wrapGhost = ''
+    ghost.removeAttribute('data-word')
+    ghost.setAttribute('aria-hidden', 'true')
+    ghost.style.position = 'absolute'
+    ghost.style.left = `${at.left + gutterPx}px`
+    ghost.style.top = `${at.top}px`
+    ghost.style.margin = '0'
+    this._clip.append(ghost)
+    return ghost
+  }
+
+  /**
+   * A relay, not a dissolve: the old copy is gone by halfway and the new one
+   * only starts after, so the thing is never two solid copies at once. Each
+   * copy travels with what keeps its line beside it.
+   */
+  private _handOff(
+    el: HTMLElement,
+    leaving: HTMLElement,
+    a: Box,
+    entering: HTMLElement,
+    b: Box,
+    play: Play,
+    { lineH, arriving, departing, items }: Lines,
+  ) {
+    const median = (xs: number[]) => [...xs].sort((x, y) => x - y)[xs.length >> 1]
+    // By the nearest line, not an exact top: a host's line box and a word's can
+    // round a pixel apart on the same line.
+    const onLine = (by: Travel, top: number) => {
+      for (const [line, dxs] of by) if (Math.abs(line - top) < lineH * 0.5) return dxs
+      return undefined
+    }
+    const down = b.top > a.top
+    const joins = onLine(arriving, b.top)
+    const leaves = onLine(departing, a.top)
+    const enterBy = this._travelOf(el, items, true, down)
+    const leaveBy = this._travelOf(el, items, false, down)
+    // Nothing kept either line, so there is no group to travel with: it goes by
+    // its own width, which still reads as leaving the line rather than the page.
+    const enterX = enterBy ?? (joins?.length ? median(joins) : down ? -b.width : b.width)
+    const leaveX = leaveBy !== null ? -leaveBy : leaves?.length ? -median(leaves) : down ? GAP * 4 : -GAP * 4
+    el.style.visibility = 'hidden'
+    this._touched.push(el)
+
+    const gutterPx = this._gutterPx()
+    const out = this._pin(leaving, a, gutterPx)
+    play(
+      out,
+      [
+        { opacity: 1, transform: 'none', offset: 0 },
+        { opacity: 0, offset: 0.5 },
+        { opacity: 0, transform: `translateX(${leaveX}px)`, offset: 1 },
+      ],
+      () => out.remove(),
+    )
+    const into = this._pin(entering, b, gutterPx)
+    play(
+      into,
+      [
+        { opacity: 0, transform: `translateX(${enterX}px)`, offset: 0 },
+        { opacity: 0, offset: 0.45 },
+        { opacity: 1, transform: 'none', offset: 1 },
+      ],
+      () => {
+        into.remove()
+        el.style.visibility = ''
+      },
+    )
+  }
+
+  /**
+   * A word keeping its line slides along it. One changing line hands off between
+   * two ghosts, since flying it diagonally drags the eye through unrelated text.
+   */
+  private _playWords(play: Play, travel: Lines) {
+    const { _first: first, _last: last, _wordEls: words, _lo: lo } = this
+    const { wrapped } = travel
     for (let i = 0; i < first.length; i++) {
       const word = words[lo + i]
       const a = first[i]
@@ -423,41 +642,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
         continue
       }
 
-      const down = b.top > a.top
-      const joins = arriving.get(Math.round(b.top))
-      const leaves = departing.get(Math.round(a.top))
-      // Nothing kept either line, so there is no group to travel with: it goes by
-      // its own width, which still reads as leaving the line rather than the page.
-      const enterX = joins?.length ? median(joins) : down ? -b.width : b.width
-      const leaveX = leaves?.length ? -median(leaves) : down ? GAP * 4 : -GAP * 4
-      word.style.visibility = 'hidden'
-      this._touched.push(word)
-
-      // A relay, not a dissolve: the old copy is gone by halfway and the new one
-      // only starts after, so the word is never two solid copies at once.
-      const leaving = pin(word, a)
-      play(
-        leaving,
-        [
-          { opacity: 1, transform: 'none', offset: 0 },
-          { opacity: 0, offset: 0.5 },
-          { opacity: 0, transform: `translateX(${leaveX}px)`, offset: 1 },
-        ],
-        () => leaving.remove(),
-      )
-      const entering = pin(word, b)
-      play(
-        entering,
-        [
-          { opacity: 0, transform: `translateX(${enterX}px)`, offset: 0 },
-          { opacity: 0, offset: 0.45 },
-          { opacity: 1, transform: 'none', offset: 1 },
-        ],
-        () => {
-          entering.remove()
-          word.style.visibility = ''
-        },
-      )
+      this._handOff(word, copyOf(word), a, copyOf(word), b, play, travel)
     }
   }
 }

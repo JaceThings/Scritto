@@ -101,10 +101,33 @@ export const finishIdentityAnim = (event: AnimationPlaybackEvent) => {
   if (anim instanceof Animation && anim.playState === 'finished') anim.cancel()
 }
 
+let clock: CSSNumberish | null = null
+
+/**
+ * One start time for everything a flush animates. A flow backdates its slides
+ * to the frame already painted, and a run that counter-flips a slide only
+ * cancels it when both started on the same frame.
+ */
+export const startClock = () => {
+  clock = BROWSER ? document.timeline.currentTime : null
+}
+
+export const stopClock = () => {
+  clock = null
+}
+
+/** The flush's start time as a timestamp, so work planned against it lines up with what it animates. */
+export const clockNow = () => (typeof clock === 'number' ? clock : performance.now())
+
+export const onClock = (anim: Animation) => {
+  if (clock !== null) anim.startTime = clock
+  return anim
+}
+
 export const flip = (el: HTMLElement, dx: number, duration: number, easing: string, alreadyCancelled = false) => {
   if (!dx) return
   if (!alreadyCancelled) cancelAnim(el)
-  const anim = el.animate({ transform: [`translateX(${dx}px)`, ''] }, { duration, easing, fill: 'both' })
+  const anim = onClock(el.animate({ transform: [`translateX(${dx}px)`, ''] }, { duration, easing, fill: 'both' }))
   anim.onfinish = finishIdentityAnim
   return anim
 }
@@ -289,3 +312,6 @@ export const crossingFraction = (easing: string, target: number) => {
   }
   return 1
 }
+
+/** SHRINK_EASING in JS; keep the two in step. */
+export const shrinkEase = cubicBezierEase(0.22, 1, 0.36, 1)
