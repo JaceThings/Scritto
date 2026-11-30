@@ -193,6 +193,9 @@ const RUN_BAND = 2
 /** One letter shared by two unrelated words ('seven' -> 'nine') is noise, not a run. */
 const MIN_FLOAT_RUN = 2
 
+/** A run that travels must start a word in both values, or letters slide out of the middle of one. */
+const LETTER = /\p{L}/u
+
 /** A run buys its travel with its own length plus a separator's width. */
 const GROUP_WIDTH = 2
 
@@ -238,9 +241,15 @@ export const diff = (prev: HTMLElement[], newValue: string, anchor = 0) => {
   let start = 0
   while (start < lenOld && start < lenNew && prev[start].textContent === labels[start]) start++
 
+  const midWord = (a: string | null, b: string | null) => LETTER.test(a ?? '') && LETTER.test(b ?? '')
+  const mayTravel = (i: number, j: number, travel: number) =>
+    Math.abs(travel) <= 1e-9 ||
+    (!(i > 0 && midWord(prev[i].textContent, prev[i - 1].textContent)) && !(j > 0 && midWord(labels[j], labels[j - 1])))
+
   let best = 0
   const maxSuffix = Math.min(lenOld - start, lenNew - start)
   while (best < maxSuffix && prev[lenOld - 1 - best].textContent === labels[lenNew - 1 - best]) best++
+  if (best && !mayTravel(lenOld - best, lenNew - best, (1 - anchor) * (lenNew - lenOld))) best = 0
   let oldSuffix = lenOld - best
   let midEnd = lenNew - best
 
@@ -254,7 +263,8 @@ export const diff = (prev: HTMLElement[], newValue: string, anchor = 0) => {
     for (let i = Math.min(lenOld, lenNew - shift) - 1; i >= lo; i--) {
       if (prev[i].textContent === labels[i + shift]) {
         run++
-        if (run > best && run >= MIN_FLOAT_RUN && earnsTravel(run, shift - anchor * (lenNew - lenOld))) {
+        const travel = shift - anchor * (lenNew - lenOld)
+        if (run > best && run >= MIN_FLOAT_RUN && earnsTravel(run, travel) && mayTravel(i, i + shift, travel)) {
           best = run
           oldSuffix = i
           midEnd = i + shift
