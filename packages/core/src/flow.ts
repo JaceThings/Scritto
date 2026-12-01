@@ -1,5 +1,5 @@
 import { BROWSER, ServerSafeHTMLElement, onClock, shrinkEase, visibleClip } from './helpers'
-import { FLOW_FADE_VAR, FLOW_SLACK_VAR, SHRINK_EASING, WIDTH_ANIM, edgeFadePx, edgeSlackPx } from './const'
+import { FLOW_FADE_VAR, FLOW_SLACK_VAR, GHOST_TYPE, SHRINK_EASING, WIDTH_ANIM, edgeFadePx, edgeSlackPx } from './const'
 import type { Transition } from './types'
 
 /**
@@ -23,6 +23,7 @@ type FlowHost = HTMLElement & {
   _retime?: (easing: string, duration: number) => void
   _inkReach?: () => number
   _exitsFresh?: () => boolean
+  _finalReach?: () => number
   _readBand?: () => void
   _holdBand?: () => void
 }
@@ -99,10 +100,12 @@ const boxOf = (el: HTMLElement, origin: DOMRect, insetX: number, insetY: number)
   }
 }
 
-/** A word's own styles are its place in the line, which a ghost does not have. */
+/** A word's own styles are its place in the line, which a ghost does not have; its type it keeps. */
 const copyOf = (word: HTMLElement) => {
   const copy = word.cloneNode(true) as HTMLElement
   copy.removeAttribute('style')
+  const css = getComputedStyle(word)
+  for (const prop of GHOST_TYPE) copy.style.setProperty(prop, css.getPropertyValue(prop))
   return copy
 }
 
@@ -178,6 +181,8 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   private _insetY = 0
   private _rtl = false
   private _pending = new Set<FlowHost>()
+  /** Values pending only because one beside them changed. */
+  private _relayed = new Set<FlowHost>()
   private _last: Box[] = []
   private _toBox = new Map<FlowHost, Box>()
   private _toAt = new Map<FlowHost, Box>()
@@ -224,6 +229,15 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     if (phase === 'before') {
       this._pending.add(event.target)
       pendingFlows.add(this)
+      // A value that did not change still sits in a line that may re-centre or
+      // re-wrap around the one that did, and left out it would jump there.
+      if (animate) {
+        for (const host of this.querySelectorAll('scritto-text')) {
+          if (!isFlowHost(host) || this._pending.has(host) || host.closest('scritto-flow') !== this) continue
+          this._pending.add(host)
+          this._relayed.add(host)
+        }
+      }
       if (!animate) {
         this._prepareReads()
         this._prepareWrites()
@@ -274,6 +288,19 @@ class ScrittoFlow extends ServerSafeHTMLElement {
 
   _prepareReads() {
     if (!this._pending.size) return
+    // A value only relayed moves for what moved around it, which matters only
+    // where it can be seen; anywhere else it lands like the words out there.
+    if (this._relayed.size) {
+      const flow = this.getBoundingClientRect()
+      const clip = visibleClip(this)
+      const top = Math.max(flow.top, clip.top)
+      const bottom = Math.min(flow.bottom, clip.bottom)
+      for (const host of this._relayed) {
+        const r = host.getBoundingClientRect()
+        if (!host.getClientRects().length || r.bottom <= top || r.top >= bottom) this._pending.delete(host)
+      }
+      this._relayed.clear()
+    }
     const [lo, hi] = this._visibleRange()
     this._lo = lo
     this._hi = hi
@@ -313,7 +340,15 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     this._toBox.clear()
     this._toAt.clear()
     for (const host of this._pending) {
-      this._toBox.set(host, this._boxOf(host))
+      const box = this._boxOf(host)
+      // A box pinned to the roll's own width would end inside the last glyph
+      // where the final ink runs a fraction past it.
+      const reach = host.getClientRects().length > 1 ? 0 : (host._finalReach?.() ?? 0)
+      if (reach > box.width) {
+        if (this._rtl) box.left -= reach - box.width
+        box.width = reach
+      }
+      this._toBox.set(host, box)
       if (this._fromInk.has(host)) this._toAt.set(host, this._lineBoxOf(host))
     }
     return true
@@ -597,6 +632,23 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     return { lineH, wrapped, arriving, departing, items }
   }
 
+  /** How wide the unbroken run of things changing line with `el` is where it lands. */
+  private _runWidth(el: HTMLElement, items: Item[], at: Box) {
+    const i = items.findIndex((item) => item.el === el)
+    if (i < 0) return at.width
+    let lo = i
+    let hi = i
+    while (lo > 0 && items[lo - 1].moved && sameLine(items[lo - 1].b, at)) lo--
+    while (hi < items.length - 1 && items[hi + 1].moved && sameLine(items[hi + 1].b, at)) hi++
+    let left = Infinity
+    let right = -Infinity
+    for (let k = lo; k <= hi; k++) {
+      left = Math.min(left, items[k].b.left)
+      right = Math.max(right, items[k].b.left + items[k].b.width)
+    }
+    return right - left
+  }
+
   /**
    * How far a ghost travels: with the nearest thing keeping the line it is on,
    * by the edge that faces it, so the two never cross. A word beside a value
@@ -712,8 +764,10 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     const enterBy = this._travelOf(el, items, true, down)
     const leaveBy = this._travelOf(el, items, false, down)
     // Nothing kept either line, so there is no group to travel with: it goes by
-    // its own width, which still reads as leaving the line rather than the page.
-    const enterX = enterBy ?? (joins?.length ? median(joins) : down ? -b.width : b.width)
+    // the width of the run changing line with it, which still reads as leaving
+    // the line rather than the page, and keeps the run together as it goes.
+    const run = this._runWidth(el, items, b)
+    const enterX = enterBy ?? (joins?.length ? median(joins) : down ? -run : run)
     const leaveX = leaveBy !== null ? -leaveBy : leaves?.length ? -median(leaves) : down ? GAP * 4 : -GAP * 4
     el.style.visibility = 'hidden'
     this._touched.push(el)

@@ -226,3 +226,27 @@ ${clipRules()}${wipeRules()}
     filter: none;
     white-space: pre !important;
   }`
+
+/**
+ * What a ghost needs from the ink it stands in for to set its glyphs the same
+ * way: it is pinned in the flow's own overlay, which inherits none of the type
+ * set between the flow and the ink.
+ */
+export const GHOST_TYPE = [
+  'color',
+  'direction',
+  'font-family',
+  'font-size',
+  'font-stretch',
+  'font-style',
+  'font-weight',
+  'font-variant',
+  'font-feature-settings',
+  'font-variation-settings',
+  'font-optical-sizing',
+  'font-kerning',
+  'letter-spacing',
+  'line-height',
+  'text-transform',
+  'word-spacing',
+]

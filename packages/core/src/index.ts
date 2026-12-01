@@ -34,6 +34,7 @@ import {
   SPACE,
   STYLES,
   WIDTH_ANIM,
+  GHOST_TYPE,
   WIPE_FADE_VAR,
   WIPE_VAR,
   blockSlackPx,
@@ -106,25 +107,6 @@ const WIPE_FADE_READY =
 
 const centerX = (rect: DOMRect) => (rect.left + rect.right) * 0.5
 
-/** What a ghost of the value needs from the host to set its glyphs the same way. */
-const GHOST_TYPE = [
-  'color',
-  'direction',
-  'font-family',
-  'font-size',
-  'font-stretch',
-  'font-style',
-  'font-weight',
-  'font-variant',
-  'font-feature-settings',
-  'font-variation-settings',
-  'font-optical-sizing',
-  'font-kerning',
-  'letter-spacing',
-  'line-height',
-  'text-transform',
-  'word-spacing',
-]
 
 /** Where a kept run sits, or null when it spans lines and has no single edge to lead with. */
 const lineOf = (section: HTMLElement) => {
@@ -217,6 +199,7 @@ class Scritto extends ServerSafeHTMLElement {
   private _room = { start: Infinity, end: Infinity }
   private _exitTail = 0
   private _exitFlush = -1
+  private _toReach = 0
   /** Held apart from `_anims`, which every commit cancels. */
   private _widthAnims: Animation[] = []
   private _widthTo: number | null = null
@@ -386,7 +369,13 @@ class Scritto extends ServerSafeHTMLElement {
     const prefixAnchor = plan.prefixCount ? this._chars[0].getBoundingClientRect() : null
     const suffixAnchor = plan.suffixCount ? this._chars[plan.midEnd].getBoundingClientRect() : null
     const edge = startOf(newPrefix, this._isRTL)
-    const toW = this.getBoundingClientRect().width
+    const box = this.getBoundingClientRect()
+    const toW = box.width
+    this._toReach = toW
+    for (const section of [this._prefix, this._middle, this._suffix, this._tail]) {
+      const r = section.getBoundingClientRect()
+      if (r.width) this._toReach = Math.max(this._toReach, this._isRTL ? box.right - r.left : r.right - box.left)
+    }
     const exits = plan.exitGlyphs.concat(plan.tailGlyphs)
     const enterGlyphs = this._glyphsOf(plan.enters, edge)
     const exitDelayAt = this._sweep(exits)
@@ -993,6 +982,15 @@ class Scritto extends ServerSafeHTMLElement {
     // A value the flow only relayed planned no exits in this flush, and the tail
     // it kept from an earlier one would stretch every slide in the row.
     return this._exitFlush === flushes ? this._exitTail : 0
+  }
+
+  /**
+   * How far the final ink reaches past the box's start, read before anything
+   * moves. Glyphs split for the roll lose their kerning, so the box laid out
+   * around them can end a fraction inside the ink placed for the final layout.
+   */
+  _finalReach() {
+    return this._exitFlush === flushes ? this._toReach : 0
   }
 
   /** Whether this flush sent any ink of its own out. */
