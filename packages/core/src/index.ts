@@ -40,6 +40,7 @@ import {
   blockSlackPx,
   edgeFadePx,
   edgeSlackPx,
+  fontPx,
 } from './const'
 import { ScrittoFlow, playFlows, prepareFlows, type ScrittoChangeDetail } from './flow'
 
@@ -79,7 +80,6 @@ type Glyph = { offset: number; width: number; left: number; top: number; height:
 type QueuedExit = { group: HTMLElement; nodes: HTMLElement[]; glyphs: Glyph[]; entry: ExitEntry }
 type ExitEntry = [el: HTMLElement, left: number, top: number, width: number]
 
-/** The wipe is a length the mask reads, so it only interpolates once registered. */
 const WIPE_READY =
   BROWSER &&
   (() => {
@@ -87,13 +87,11 @@ const WIPE_READY =
       CSS.registerProperty({ name: WIPE_VAR, syntax: '<length>', inherits: false, initialValue: '0px' })
       return true
     } catch (error) {
-      // A second copy of this module registered it first; anything else is a
-      // browser that cannot, and the ink is left to fade on its own opacity.
+      // Another copy of this module registered it first.
       return (error as DOMException).name === 'InvalidModificationError'
     }
   })()
 
-/** The wipe's ramp opens from nothing, which takes it registered as well; unregistered, it is the full ramp throughout. */
 const WIPE_FADE_READY =
   WIPE_READY &&
   (() => {
@@ -107,8 +105,6 @@ const WIPE_FADE_READY =
 
 const centerX = (rect: DOMRect) => (rect.left + rect.right) * 0.5
 
-
-/** Where a kept run sits, or null when it spans lines and has no single edge to lead with. */
 const lineOf = (section: HTMLElement) => {
   let box: { left: number; right: number; top: number; bottom: number; height: number } | null = null
   for (let i = 0; i < section.children.length; i++) {
@@ -125,19 +121,13 @@ const lineOf = (section: HTMLElement) => {
   return box
 }
 
-/** Words carry the run's travel, so they carry the styles it leaves behind. */
 const clearRun = (section: HTMLElement) => {
   for (let i = 0; i < section.children.length; i++) clearAnimStyle(section.children[i] as HTMLElement)
 }
 
 const startOf = (rect: DOMRect, rtl: boolean) => (rtl ? rect.right : rect.left)
 
-/**
- * Where a glyph's own box starts, to the sub-pixel, without the roll it may be
- * partway through: offsetLeft rounds, and ink placed off a rounded edge sits up
- * to half a pixel from where it was painted. A glyph turns about its centre, so
- * the centre is only translated and the box's width is solved from its bounds.
- */
+// offsetLeft rounds, so solve the untransformed box from its bounds: a glyph turns about its centre.
 const layoutStart = (el: HTMLElement, rtl: boolean) => {
   const rect = el.getBoundingClientRect()
   const transform = getComputedStyle(el).transform
@@ -146,9 +136,10 @@ const layoutStart = (el: HTMLElement, rtl: boolean) => {
   const det = Math.abs(m.a * m.d) - Math.abs(m.b * m.c)
   if (!m.is2D || Math.abs(det) < 0.05) return null
   const width = (rect.width * Math.abs(m.d) - rect.height * Math.abs(m.c)) / det
-  const center = (rect.left + rect.right) * 0.5 - m.e
+  const center = centerX(rect) - m.e
   return rtl ? center + width * 0.5 : center - width * 0.5
 }
+
 const pending = new Set<Scritto>()
 let flushScheduled = false
 let flushes = 0
@@ -178,8 +169,7 @@ const flushAnimated = () => {
 
   t = performance.now()
   each((el) => el._commitAnimated())
-  // Every value is in and nothing has been measured against it yet, so a
-  // layout written here is the one both the hosts and their flows read.
+  // Every value is in and nothing measured yet, so a layout written here is what hosts and flows both read.
   each((el) => el._emit('commit', true))
   flushStats.commit += performance.now() - t
 
@@ -204,35 +194,27 @@ class Scritto extends ServerSafeHTMLElement {
   private _suffix = createEl('span', 'section')
   private _tail = createEl('span', 'section')
   private _exits = createEl('span', 'exits')
+  private _sections = [this._prefix, this._middle, this._suffix, this._tail]
   private _chars: HTMLElement[] = []
   private _exitingChars: ExitEntry[] = []
-  /** Where this commit's own exit groups start in `_exitingChars`; the ones before it are already placed. */
   private _freshExits = 0
   private _exitWrapped = false
   private _exitQueue: QueuedExit[] = []
-  /** Held across commits: rapid updates leave earlier exit groups standing. */
   private _exitEnd = 0
-  /** Where the box holds still as it resizes: 0 start, 1 end, 0.5 middle. */
   private _anchor: number | null = null
   private _room = { start: Infinity, end: Infinity }
   private _exitTail = 0
   private _exitFlush = -1
   private _toReach = 0
-  /** Held apart from `_anims`, which every commit cancels. */
   private _widthAnims: Animation[] = []
   private _widthTo: number | null = null
   private _widthTiming: { duration: number; easing: string; fill: 'forwards' } | null = null
   private _widthDx = 0
-  /** How far each arriving glyph's ink reaches, and the window it needs the box to cover it for. */
   private _inkSpans: { end: number; from: number; ramp: number; until: number }[] = []
   private _widthTravel: number[] | null = null
-  /** When the last arriving glyph starts to read, which is the box's deadline. */
   private _widthLead = 0
-  /** How far a box widening in a flow has to have got, by time, to cover its arriving ink. */
   private _flowTrack: { travel: number[]; total: number; flush: number } | null = null
-  /** Ink still leaving, and the band each of its groups keeps once the flow re-pins the box. */
   private _bandHold: { group: HTMLElement; at: number; fade: number }[] = []
-  /** Edges locked to a travelling run, held apart from `_anims` so the next commit leaves the ink they hide hidden. */
   private _runWipes: Animation[] = []
   private _blockified = false
   private _wrapHeld = false
@@ -254,9 +236,8 @@ class Scritto extends ServerSafeHTMLElement {
     const shadow = this.attachShadow({ mode: 'open' })
     if (styleSheet) shadow.adoptedStyleSheets = [styleSheet]
     this._exits.toggleAttribute('inert', true)
-    // Exits first: its static position puts ghosts on the value's line, and last
-    // in the shadow that position falls to a second line whenever the value wraps.
-    shadow.append(this._exits, this._prefix, this._middle, this._suffix, this._tail)
+    // Exits first: last in the shadow, their static position drops to a second line when the value wraps.
+    shadow.append(this._exits, ...this._sections)
   }
 
   connectedCallback() {
@@ -305,15 +286,13 @@ class Scritto extends ServerSafeHTMLElement {
   }
 
   setOptions({ bounce, transition, trend, respectMotionPreference, edgeFade }: ScrittoOptions) {
-    if (bounce === true || bounce === false) this.bounce = bounce
-    if (transition || bounce === true || bounce === false) {
+    if (typeof bounce === 'boolean') this.bounce = bounce
+    if (transition || typeof bounce === 'boolean') {
       this.transition = { ...(this.bounce ? BOUNCE_TRANSITION : DEFAULT_TRANSITION), ...transition }
     }
     if (trend === -1 || trend === 0 || trend === 1) this.trend = trend
     if (edgeFade === 'auto' || edgeFade === 'always' || edgeFade === 'never') this.edgeFade = edgeFade
-    if (respectMotionPreference === true || respectMotionPreference === false) {
-      this.respectMotionPreference = respectMotionPreference
-    }
+    if (typeof respectMotionPreference === 'boolean') this.respectMotionPreference = respectMotionPreference
   }
 
   private _render() {
@@ -330,11 +309,6 @@ class Scritto extends ServerSafeHTMLElement {
     this._readyPlan = this._buildPlan()
   }
 
-  /**
-   * Free space each side of the value, and whether anything shares its line.
-   * Read at rest: once the box moves, a container hugging the value moves with
-   * it and nothing measured against it means anything.
-   */
   private _roomAtRest() {
     const box = this.getBoundingClientRect()
     const bounds = boundsOf(this)
@@ -370,17 +344,12 @@ class Scritto extends ServerSafeHTMLElement {
     const plan = this._readyPlan
     this._readyPlan = null
     if (!plan) return
-    // A transition in flight pins the box, so the width below has to come from
-    // the content instead. Re-aim by landing the box and starting from here.
     let reached: number | null = null
-    if (this._widthAnims.length && this._widthTo !== null) {
-      const natural = this._naturalWidth()
-      if (Math.abs(natural - this._widthTo) >= 0.5) {
-        reached = this.getBoundingClientRect().width - edgeSlackPx(this)
-        for (let i = 0; i < this._widthAnims.length; i++) this._widthAnims[i].cancel()
-        this._widthAnims.length = 0
-        this._clearWidth()
-      }
+    if (this._widthAnims.length && this._widthTo !== null && Math.abs(this._naturalWidth() - this._widthTo) >= 0.5) {
+      reached = this.getBoundingClientRect().width - edgeSlackPx(this)
+      for (let i = 0; i < this._widthAnims.length; i++) this._widthAnims[i].cancel()
+      this._widthAnims.length = 0
+      this._clearWidth()
     }
     const newPrefix = this._prefix.getBoundingClientRect()
     const newSuffix = this._suffix.getBoundingClientRect()
@@ -389,11 +358,7 @@ class Scritto extends ServerSafeHTMLElement {
     const edge = startOf(newPrefix, this._isRTL)
     const box = this.getBoundingClientRect()
     const toW = box.width
-    this._toReach = toW
-    for (const section of [this._prefix, this._middle, this._suffix, this._tail]) {
-      const r = section.getBoundingClientRect()
-      if (r.width) this._toReach = Math.max(this._toReach, this._isRTL ? box.right - r.left : r.right - box.left)
-    }
+    this._toReach = Math.max(toW, this._inkReach())
     const exits = plan.exitGlyphs.concat(plan.tailGlyphs)
     const enterGlyphs = this._glyphsOf(plan.enters, edge)
     const exitDelayAt = this._sweep(exits)
@@ -401,14 +366,11 @@ class Scritto extends ServerSafeHTMLElement {
     const enterDelays = enterGlyphs.map((g) => enterDelayAt(g.offset))
     this._startExits(plan.trend, exitDelayAt)
     this._exitEnd = exits.reduce((end, g) => Math.max(end, g.offset + g.width), this._exitEnd)
-    // Arriving ink is laid out at its final position while the box is still
-    // widening, so the box tracks it in. Leaving ink keeps the box it has: the
-    // band covers its overhang, and holding the box out for it stalls the roll.
     const nowMs = clockNow()
     const duration = this.transition.duration
     const showsAt = crossingFraction(this.transition.easing, 0.15) * duration
     const solidAt = crossingFraction(this.transition.easing, 0.35) * duration
-    const blurPad = (parseFloat(getComputedStyle(this).fontSize) || 16) * CONFIG.blur * 2
+    const blurPad = fontPx(this) * CONFIG.blur * 2
     for (let i = this._inkSpans.length - 1; i >= 0; i--) {
       if (this._inkSpans[i].until <= nowMs) this._inkSpans.splice(i, 1)
     }
@@ -425,13 +387,9 @@ class Scritto extends ServerSafeHTMLElement {
     }
     this._widthLead = lastShows
     const total = this.transition.duration + this._exitTail
-    // A flow re-flows the row under the host, so old ink is placed against the
-    // row's start rather than the page.
     const inFlow = !!this.closest('scritto-flow')
     const carried = inFlow ? plan.fromEdge - edge : 0
-    // In a flow the host is slid back onto where it was painted, so ink still
-    // leaving from an earlier commit is already in place: its x was read
-    // against a row that has since moved, and re-placing it jumps it there.
+    // In a flow, ink from an earlier commit is already in place; re-placing it jumps it.
     for (let i = inFlow ? this._freshExits : 0; i < this._exitingChars.length; i++) {
       const [el, x, y] = this._exitingChars[i]
       el.style.transform = `translate(${x - edge - carried}px, ${y}px)`
@@ -453,12 +411,9 @@ class Scritto extends ServerSafeHTMLElement {
       ],
       total,
     )
-    // Not the roll's own spring: a kept run would outrun the shrink.
     this._flipRun(this._prefix, prefixDx, total)
     this._flipRun(this._suffix, suffixDx, total)
     this._armEnters(plan.enters, plan.trend, enterDelays)
-    // A wrapped host has a box per line, so it has no single width to animate:
-    // the lines it fills are the layout, and the roll rides them as they are.
     if (!inFlow && this.getClientRects().length < 2) this._transitionWidth(reached ?? plan.fromW, toW, edge)
     this._flowTrack = null
     if (inFlow && toW > plan.fromW + 0.5) {
@@ -470,24 +425,15 @@ class Scritto extends ServerSafeHTMLElement {
     }
   }
 
-  /** A flow moves this box and the words beside it, so it takes the pace the arriving ink needs. */
   _inkTrack() {
-    // A value the flow only relayed planned nothing in this flush.
     return this._flowTrack?.flush === flushes ? this._flowTrack : null
   }
 
-  /** The kept runs cancel the flow's slide, so they take whatever pace the flow settled on. */
   _retime(easing: string, duration: number) {
     for (let i = 0; i < this._anims.length; i++) this._anims[i].effect?.updateTiming({ easing, duration })
     for (let i = 0; i < this._runWipes.length; i++) this._runWipes[i].effect?.updateTiming({ easing, duration })
   }
 
-  /**
-   * A kept run travelling across ink that is leaving slides over it at full
-   * strength. Each group in its path gets an edge locked to the run's leading
-   * edge, on the run's clock and ease, so ink is gone where the run arrives and
-   * still dissolving everywhere it has not reached yet.
-   */
   private _wipeRuns(runs: [section: HTMLElement, dx: number][], total: number) {
     this._runWipes = []
     if (!WIPE_READY || !this._exitingChars.length) return
@@ -502,15 +448,11 @@ class Scritto extends ServerSafeHTMLElement {
         if (group.hasAttribute('data-wipe')) continue
         const g = group.getBoundingClientRect()
         if (Math.min(g.bottom, run.bottom) - Math.max(g.top, run.top) <= Math.min(g.height, run.height) * 0.5) continue
-        const centre = (g.left + g.right) * 0.5
-        // Travelling left, its left edge sweeps the groups it is heading into,
-        // and their right side goes first; travelling right, the mirror.
+        const centre = centerX(g)
         const left = dx > 0
         if (left ? centre >= fromLeft || g.right <= run.left : centre <= fromRight || g.left >= run.right) continue
         const from = left ? g.right + pad - fromLeft : fromRight - (g.left - pad)
         group.setAttribute('data-wipe', left === this._isRTL ? 'start' : '')
-        // The edge starts on the run, a space past the ink; a ramp already open
-        // there dims the last glyph before the run has moved.
         const fade = WIPE_FADE_READY ? { [WIPE_FADE_VAR]: ['0px', `${edgeFadePx(this)}px`] } : {}
         if (WIPE_FADE_READY) group.style.setProperty(WIPE_FADE_VAR, `${edgeFadePx(this)}px`)
         this._runWipes.push(
@@ -525,7 +467,6 @@ class Scritto extends ServerSafeHTMLElement {
     }
   }
 
-  /** By words, not by the section: a section is inline so the value can break, and inline takes no transform. */
   private _flipRun(section: HTMLElement, dx: number, total: number) {
     for (let i = 0; i < section.children.length; i++) {
       const anim = flip(section.children[i] as HTMLElement, dx, total, SHRINK_EASING, true)
@@ -533,13 +474,6 @@ class Scritto extends ServerSafeHTMLElement {
     }
   }
 
-  /**
-   * A flow pins the band for one commit's ink, and the next commit opens it
-   * again from nothing for its own. Ink still leaving from before would come
-   * out from under the ramp it was fading through, so each of its groups keeps
-   * the band where it stood, on its own box: read before anything moves, worn
-   * once the flow lets go of the box.
-   */
   _readBand() {
     this._bandHold = []
     if (this.getAttribute('data-shrink-clip') !== '' || !this._exitingChars.length) return
@@ -577,11 +511,10 @@ class Scritto extends ServerSafeHTMLElement {
     this._bandHold = []
   }
 
-  /** How far the value's laid-out ink reaches from the box's start edge, overhang included. */
   _inkReach() {
     const box = this.getBoundingClientRect()
     let reach = 0
-    for (const section of [this._prefix, this._middle, this._suffix, this._tail]) {
+    for (const section of this._sections) {
       const r = section.getBoundingClientRect()
       if (!r.width) continue
       reach = Math.max(reach, this._isRTL ? box.right - r.left : r.right - box.left)
@@ -589,13 +522,10 @@ class Scritto extends ServerSafeHTMLElement {
     return reach
   }
 
-  /** The value as it reads now, stripped of its rolls, for a flow to carry between lines. */
   _snapshot() {
-    const sections = [this._prefix, this._middle, this._suffix, this._tail]
-    return sections.map((section) => section.cloneNode(true))
+    return this._sections.map((section) => section.cloneNode(true))
   }
 
-  /** A still copy of the value, laid out the way this host lays it out. */
   _ghostOf(ink: Node[]) {
     const ghost = document.createElement('span')
     const shadow = ghost.attachShadow({ mode: 'open' })
@@ -606,23 +536,14 @@ class Scritto extends ServerSafeHTMLElement {
     return ghost
   }
 
-  /** Where the value's first line box starts: a host's own box is only its glyphs' height. */
   _lineStart() {
     return this.shadowRoot?.querySelector<HTMLElement>('.section .word') ?? null
   }
 
-  /**
-   * Only a value with a space wraps: without one the sections are the sole break
-   * opportunities, and a number split between two of its own is worse than an overhang.
-   */
   private _setWrap() {
     this.toggleAttribute('data-wrap', /\s/.test(this._value))
   }
 
-  /**
-   * Whoever pins this box narrower than its ink holds wrapping off while the pin
-   * lasts, or the ink takes a second line inside it and grows the paragraph.
-   */
   _holdWrap(held: boolean) {
     if (held) {
       this._wrapHeld = this.hasAttribute('data-wrap')
@@ -642,7 +563,6 @@ class Scritto extends ServerSafeHTMLElement {
     })
   }
 
-  /** Delay by position, so a glyph and the one replacing it move together. */
   private _sweep(glyphs: Glyph[]) {
     let lo = Infinity
     let last = -Infinity
@@ -651,16 +571,11 @@ class Scritto extends ServerSafeHTMLElement {
       last = Math.max(last, g.offset)
     }
     const reach = last > lo ? last - lo : 1
-    // Spans starts, not reach, and stops one step short: an even row gets the
-    // ladder counting it would, and a narrow last glyph no more than its share.
     const step = (this.transition.duration * CONFIG.stagger * Math.max(glyphs.length - 1, 0)) / (glyphs.length || 1)
     return (offset: number) => (step * Math.min(Math.max(offset - lo, 0), reach)) / reach
   }
 
-  /** The box animates its width; the content is indented back by whatever the start edge travels. */
   private _transitionWidth(fromW: number, toW: number, edge: number) {
-    // Already on its way there. A ghost born now still joins the compensation,
-    // at the phase the run has reached.
     if (this._widthAnims.length && this._widthTiming) {
       const elapsed = Number(this._widthAnims[0].currentTime ?? 0)
       for (const [group, x, y] of this._exitingChars) {
@@ -689,15 +604,10 @@ class Scritto extends ServerSafeHTMLElement {
     const total = this.transition.duration + this._exitTail
     const envelope = this._inkEnvelope(fromW, toW, total)
     const timing = { duration: total, easing: envelope ? 'linear' : SHRINK_EASING, fill: 'forwards' as const }
-    // The indent compensates for a box of exactly this width, so a flex parent
-    // must not shrink it. The content overflowed at its natural width anyway.
     this.style.flexShrink = '0'
-    // The end margin takes the mask's slack back out of the layout.
     const slack = edgeSlackPx(this)
     this.style.marginInlineEnd = `${-slack}px`
-    // Pinned to fromW while the shifts below are measured: the envelope only
-    // holds the box wider, and compensating for that would push content out of
-    // it. Its samples go on once those are known.
+    // Pinned to the two-keyframe track while the shifts are measured; the envelope goes on after.
     const anim = onClock(this.animate({ width: [`${fromW + slack}px`, `${toW + slack}px`] }, timing))
     anim.id = WIDTH_ANIM
     this._widthTo = toW
@@ -705,7 +615,6 @@ class Scritto extends ServerSafeHTMLElement {
     this._widthTravel = envelope ? envelope.map((w) => (w - toW) / (fromW - toW)) : null
     const start = this.getBoundingClientRect()
     const rtl = this._isRTL
-    // `start` is the border box: the slack sits on its end side.
     const startEdge = rtl ? start.right : start.left
     const endEdge = rtl ? start.left + slack : start.right - slack
     const startShift = (rtl ? box.right - startEdge : startEdge - box.left) || 0
@@ -715,19 +624,12 @@ class Scritto extends ServerSafeHTMLElement {
     const startMoves = startTravel >= 0.5
     const endMoves = endTravel >= 0.5
     this._anchor = startTravel / (startTravel + endTravel || 1)
-    // An edge earns its fade by travelling and by having something to protect:
-    // text with room around it fades on its own opacity, and a band there would
-    // eat the ghosts for nothing.
     const reach = Math.max(startTravel, endTravel) + blockSlackPx(this)
     const hemmed = (room: number) => this.edgeFade !== 'never' && (this.edgeFade === 'always' || reach > room)
     const clipStart = startMoves && hemmed(this._room.start)
     const clipEnd = endMoves && hemmed(this._room.end) && this._exitEnd > toW + 0.5
-    // Ink that wrapped has no single edge to fade against, and a ramp measured on
-    // one line's box masks the other line away entirely.
     if ((clipStart || clipEnd) && !this._exitWrapped) {
       this.setAttribute('data-shrink-clip', clipStart && clipEnd ? 'both' : clipStart ? 'start' : 'end')
-      // A ghost holds its place while the box leaves it, so it reaches as far
-      // past the edge as that edge travels, plus its blur.
       this.style.setProperty('--scritto-exit-room', `${Math.ceil(reach)}px`)
     }
     const anims = [anim]
@@ -751,16 +653,10 @@ class Scritto extends ServerSafeHTMLElement {
     this._widthAnims.push(...anims)
   }
 
-  /**
-   * The width track sampled: the eased base, never below the reach of ink that
-   * is still visible. Null when the plain two-keyframe track already covers it.
-   */
   private _inkEnvelope(fromW: number, toW: number, total: number): number[] | null {
     const spans = this._inkSpans
     if (!spans.length) return null
     const now = clockNow()
-    // Widening, the box lands by the time its glyphs read, so none of them
-    // stands outside it. Narrowing keeps the roll's own pace.
     const lead = toW > fromW ? Math.min(Math.max(this._widthLead / total, 0.4), 1) : 1
     let binds = lead < 1
     let peak = Math.max(fromW, toW)
@@ -782,8 +678,7 @@ class Scritto extends ServerSafeHTMLElement {
       if (w > peak) peak = w
     }
     if (!binds) return null
-    // A span expiring between samples would drop the box a glyph's width in one
-    // step: cap the descent, then walk it back so the track still lands on toW.
+    // Cap the descent so an expiring span cannot drop the box a glyph at once, then walk back to land on toW.
     const drop = ((peak - Math.min(fromW, toW)) * total) / ENVELOPE_STEPS / 180
     for (let k = 1; k <= ENVELOPE_STEPS; k++) {
       if (widths[k] < widths[k - 1] - drop) widths[k] = widths[k - 1] - drop
@@ -795,26 +690,22 @@ class Scritto extends ServerSafeHTMLElement {
     return widths
   }
 
-  /** Cancels the start edge's travel, so it moves with the box, not against it. */
   private _indentFrames(startShift: number): Keyframe[] | PropertyIndexedKeyframes {
     const travel = this._widthTravel
     if (!travel) return { textIndent: [`${-startShift}px`, '0px'] }
     return travel.map((r, k) => ({ textIndent: `${-startShift * r}px`, offset: k / ENVELOPE_STEPS }))
   }
 
-  /** A ghost rides the box's travel, so it holds still while the box moves. */
   private _rideFrames(base: number, dx: number, y: number): Keyframe[] | PropertyIndexedKeyframes {
     const travel = this._widthTravel
     if (!travel) return { transform: [`translate(${base + dx}px, ${y}px)`, `translate(${base}px, ${y}px)`] }
     return travel.map((r, k) => ({ transform: `translate(${base + dx * r}px, ${y}px)`, offset: k / ENVELOPE_STEPS }))
   }
 
-  /** What the box would measure if a transition were not pinning it. */
   private _naturalWidth() {
     const css = getComputedStyle(this)
-    const sections = [this._prefix, this._middle, this._suffix, this._tail]
     let content = 0
-    for (let i = 0; i < sections.length; i++) content += sections[i].getBoundingClientRect().width
+    for (const section of this._sections) content += section.getBoundingClientRect().width
     return (
       content +
       (parseFloat(css.paddingInlineStart) || 0) +
@@ -834,10 +725,7 @@ class Scritto extends ServerSafeHTMLElement {
     return 0
   }
 
-  /** Whether anything sits beside this on its own line, within `reach` px. */
   private _besideOnLine(box: DOMRect, reach: number) {
-    // The nearest ancestor owning a whole line: past inline wrappers, and past
-    // a cell, whose neighbours sit in the next cell rather than the row.
     let block: HTMLElement | null = this.parentElement
     while (block && /^(inline|table)/.test(getComputedStyle(block).display)) block = block.parentElement
     const beside = { start: false, end: false }
@@ -880,7 +768,6 @@ class Scritto extends ServerSafeHTMLElement {
     this._clearBand()
   }
 
-  /** The band is worn for the ghosts, so it lifts when the last of them has gone. */
   _clearBand() {
     if (this._exitingChars.length) return
     this.style.removeProperty('--scritto-exit-room')
@@ -895,8 +782,7 @@ class Scritto extends ServerSafeHTMLElement {
 
     let oldSuffix = found.oldSuffix
     let midEnd = found.midEnd
-    // A leading comma is a group arriving or leaving: it rolls alone while the
-    // digits behind it are kept. Only sound with nothing kept from the end.
+    // A leading comma rolls alone while the digits behind it are kept; only sound with no suffix kept.
     if (!suffixCount) {
       let peel = prefixCount
       while (peel < midEnd && labels[peel] === ',') peel++
@@ -919,12 +805,9 @@ class Scritto extends ServerSafeHTMLElement {
     const layout = this._buildLayout()
     if (!layout) return null
 
-    let trend = this.trend
-    if (!trend) trend = trendOf(this._prevValue, this._value)
+    const trend = this.trend || trendOf(this._prevValue, this._value)
 
-    // The first fragment, not the union of them: a section that wrapped spans the
-    // whole column, while offsetLeft below is measured from where its first line
-    // starts. Pairing the two would place old ink a line's indent off.
+    // The first fragment, not the union: offsetLeft is measured from where the first line starts.
     const boxOf = (el: HTMLElement) => el.getClientRects()[0] ?? el.getBoundingClientRect()
     const oldPrefix = boxOf(this._prefix)
     const oldSuffixRect = boxOf(this._suffix)
@@ -943,7 +826,6 @@ class Scritto extends ServerSafeHTMLElement {
     }
 
     const { prefixCount, suffixCount, oldSuffix, midEnd, exitingTail, next } = layout
-    // offsetLeft rounds, and a rounded reference invents a sub-pixel FLIP.
     const prefixAnchor = prefixCount ? this._chars[0] : null
     const runAnchor = suffixCount ? this._chars[oldSuffix] : null
     const prefixAnchorRect = prefixAnchor?.getBoundingClientRect()
@@ -987,8 +869,7 @@ class Scritto extends ServerSafeHTMLElement {
     reconcileWords(this._middle, chars, prefixCount, midEnd)
     reconcileWords(this._suffix, chars, midEnd, midEnd + suffixCount)
     reconcileWords(this._tail, chars, midEnd + suffixCount, chars.length)
-    // A survivor owns its roll; cancelling here cut it short. Clearing the
-    // inline style is safe, since an effect outranks it.
+    // A survivor owns its roll: clear its inline style, which its effect outranks, rather than cancel it.
     const kept = new Set(this._chars)
     for (let i = 0; i < chars.length; i++) {
       if (kept.has(chars[i])) clearAnimStyle(chars[i])
@@ -997,23 +878,14 @@ class Scritto extends ServerSafeHTMLElement {
     this._chars = chars
   }
 
-  /** How far past `transition.duration` this update's exits run. */
   _exitTailMs() {
-    // A value the flow only relayed planned no exits in this flush, and the tail
-    // it kept from an earlier one would stretch every slide in the row.
     return this._exitFlush === flushes ? this._exitTail : 0
   }
 
-  /**
-   * How far the final ink reaches past the box's start, read before anything
-   * moves. Glyphs split for the roll lose their kerning, so the box laid out
-   * around them can end a fraction inside the ink placed for the final layout.
-   */
   _finalReach() {
     return this._exitFlush === flushes ? this._toReach : 0
   }
 
-  /** Whether this flush sent any ink of its own out. */
   _exitsFresh() {
     return this._exitFlush === flushes && this._exitingChars.length > this._freshExits
   }
@@ -1026,21 +898,14 @@ class Scritto extends ServerSafeHTMLElement {
     return this._exitWrapped
   }
 
-  /**
-   * One group per line the old ink sat on: a single row would pull the second
-   * line up onto the first, which reads as the value jumping, not dissolving.
-   */
   private _queueExit(nodes: HTMLElement[], x: number, glyphs: Glyph[]) {
     if (!nodes.length) return
     const line = glyphs[0].top
-    // Half a line, not a pixel: a glyph still mid-roll carries a transform, and its
-    // box wobbles a fraction without having changed line at all.
+    // Half a line, not a pixel: a glyph mid-roll wobbles a fraction.
     const step = (glyphs[0].height || 1) * 0.5
     let start = 0
     for (let end = 1; end <= nodes.length; end++) {
       if (end < nodes.length && Math.abs(glyphs[end].top - glyphs[start].top) < step) continue
-      // Relative to the caller's x, which carries the row's own travel: an
-      // absolute one would drop the line wherever the paragraph used to sit.
       const runX = x + glyphs[start].left - glyphs[0].left
       if (start) this._exitWrapped = true
       this._queueRun(nodes.slice(start, end), runX, glyphs[start].top - line, glyphs.slice(start, end))
@@ -1055,8 +920,6 @@ class Scritto extends ServerSafeHTMLElement {
       clearAnimStyle(nodes[i])
       group.appendChild(nodes[i])
     }
-    // Measured off the glyphs' own edges: `offset` is a distance from the value's
-    // start, so on a second line it counts back towards it rather than along.
     const last = glyphs[glyphs.length - 1]
     const entry: ExitEntry = [group, x, y, Math.abs(last.left - glyphs[0].left) + last.width]
     this._exitingChars.push(entry)
@@ -1064,21 +927,13 @@ class Scritto extends ServerSafeHTMLElement {
     this._exitQueue.push({ group, nodes, glyphs, entry })
   }
 
-  /**
-   * Ink that wrapped lies over text that has already re-flowed, and one band on
-   * the box would cut every line but the first away whole. Each line's group
-   * gets its own instead, swept across the ink it has to clear.
-   */
   private _armWipes(edge: number, carried: number, toW: number, total: number) {
     if (!WIPE_READY || this.edgeFade === 'never') return
     const dir = this._isRTL ? -1 : 1
     const pad = blockSlackPx(this)
     const ramp = edgeSlackPx(this)
     for (const [group, x, top, width] of this._exitingChars) {
-      // Where this line's ink starts, measured along the value from its own edge.
       const from = (x - carried - edge) * dir
-      // The line the value still holds keeps whatever fits inside the new box; a
-      // line it has left behind has nowhere to keep any of its ink.
       const keeps = top === 0 ? Math.min(Math.max(toW, from), from + width) : from
       const sweep = Math.ceil(from + width - keeps + pad + ramp)
       if (sweep <= 0) continue
@@ -1102,18 +957,16 @@ class Scritto extends ServerSafeHTMLElement {
         const delay = delayAt(glyphs[i].offset)
         this._exitTail = Math.max(this._exitTail, delay)
         this._animateChar(nodes[i], true, trend, delay, () => {
-          // Already released, and released again would take a live glyph.
+          // Already released; releasing again would take a live glyph.
           if (nodes[i].parentNode !== group) return
           releaseChar(nodes[i])
-          if (--left === 0) {
-            group.remove()
-            const idx = this._exitingChars.indexOf(entry)
-            if (idx !== -1) this._exitingChars.splice(idx, 1)
-            if (!this._exitingChars.length) {
-              this._exitEnd = 0
-              this._clearBand()
-            }
-          }
+          if (--left) return
+          group.remove()
+          const idx = this._exitingChars.indexOf(entry)
+          if (idx !== -1) this._exitingChars.splice(idx, 1)
+          if (this._exitingChars.length) return
+          this._exitEnd = 0
+          this._clearBand()
         })
       }
     }
@@ -1130,7 +983,6 @@ class Scritto extends ServerSafeHTMLElement {
   private _cancelTracked() {
     for (let i = 0; i < this._anims.length; i++) this._anims[i].cancel()
     this._anims.length = 0
-    // A width transition still running owns the box; leave it and its styles be.
     if (!this._widthAnims.length) this._clearWidth()
   }
 
@@ -1138,10 +990,7 @@ class Scritto extends ServerSafeHTMLElement {
     for (let i = 0; i < this._widthAnims.length; i++) this._widthAnims[i].cancel()
     this._widthAnims.length = 0
     this._cancelTracked()
-    clearRun(this._prefix)
-    clearRun(this._middle)
-    clearRun(this._suffix)
-    clearRun(this._tail)
+    for (const section of this._sections) clearRun(section)
     for (let i = 0; i < this._chars.length; i++) resetAnim(this._chars[i])
 
     this._exitQueue = []
@@ -1162,8 +1011,7 @@ class Scritto extends ServerSafeHTMLElement {
     const dir = isOut ? -1 : 1
     const transform = `translateY(${dir * trend * CONFIG.y}em) scale(${CONFIG.scale}) rotateZ(${CONFIG.rotate}deg)`
     const filter = `blur(${CONFIG.blur}em)`
-    // A space holds its slot on the same clock as the glyphs beside it, so it
-    // runs an animation that does nothing rather than a wall-clock timer.
+    // A space runs a no-op animation so it holds its slot on the glyphs' clock.
     const anim = onClock(
       el.animate(
         el.textContent === SPACE
@@ -1176,7 +1024,6 @@ class Scritto extends ServerSafeHTMLElement {
         { ...this.transition, fill: 'both', delay },
       ),
     )
-    // Untracked on purpose: an exit plays on through the next update.
     if (!onFinish) {
       anim.onfinish = finishIdentityAnim
       return

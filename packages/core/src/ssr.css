@@ -1,6 +1,4 @@
-/* Before upgrade the host is plain text; after, every glyph is its own span
-   and kerning and ligatures across them are gone. Matching that here keeps the
-   width identical through the upgrade, so nothing around it shifts. */
+/* Upgraded glyphs are separate spans, so match their lost kerning and ligatures. */
 scritto-text:not(:defined) {
   display: inline;
   white-space: nowrap !important;
@@ -8,8 +6,6 @@ scritto-text:not(:defined) {
   font-variant-ligatures: none;
 }
 
-/* A flow is a paragraph; the runtime makes it one too, this keeps the first
-   paint from reflowing on upgrade. */
 scritto-flow {
   display: block;
 }
