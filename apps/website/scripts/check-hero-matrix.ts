@@ -1,7 +1,8 @@
 // Every glyph of a centred flow moves continuously when a value changes:
 // nothing appears, moves or dims at t=0, nothing snaps at the end, no step
-// jumps, no two inks overlap, and a relayed value is never cut anywhere but at
-// the edge of the line it is leaving or joining.
+// jumps, no two inks overlap (painted ink, not advance boxes), and a relayed
+// value is never cut anywhere but at the edge of the line it is leaving or
+// joining.
 //
 // The timeline is frozen and every animation, shadow roots and relay ghosts
 // included, is scrubbed in 120fps steps. Each step samples every text node's
@@ -31,6 +32,8 @@ type Item = {
   o: number
   l: number
   r: number
+  il: number
+  ir: number
   t: number
   h: number
   cutL?: number
@@ -121,6 +124,25 @@ const install = () => {
     }
     return out
   }
+  // A glyph's ink, not its advance: side bearings and a bounce's scale widen the
+  // box past the ink, and two boxes touching is not two inks touching.
+  const pen = document.createElement('canvas').getContext('2d')!
+  const inks = new Map<string, { w: number; l: number; r: number }>()
+  const inkOf = (el: Element, txt: string) => {
+    const cs = getComputedStyle(el)
+    const font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
+    const key = `${font}|${cs.letterSpacing}|${cs.fontKerning}|${txt}`
+    let ink = inks.get(key)
+    if (!ink) {
+      pen.font = font
+      pen.letterSpacing = cs.letterSpacing === 'normal' ? '0px' : cs.letterSpacing
+      pen.fontKerning = cs.fontKerning === 'none' ? 'none' : 'normal'
+      const m = pen.measureText(txt)
+      ink = { w: m.width, l: m.actualBoundingBoxLeft, r: m.actualBoundingBoxRight }
+      inks.set(key, ink)
+    }
+    return ink
+  }
   w.__sample = () => {
     const flow = document.querySelector('scritto-flow')!
     const clipEl = flow.querySelector<HTMLElement>(':scope > [data-wrap-clip]')
@@ -183,9 +205,11 @@ const install = () => {
       const range = document.createRange()
       range.selectNodeContents(n)
       const rects = range.getClientRects()
+      const ink = rects.length === 1 ? inkOf(pe, n.nodeValue!) : null
       for (let i = 0; i < rects.length; i++) {
         const b = rects[i]
         if (b.width < 0.5) continue
+        const sx = ink && ink.w > 0.5 ? b.width / ink.w : 1
         items.push({
           id: idOf(n) * 10 + i,
           own: idOf(ghost ?? owner),
@@ -194,6 +218,8 @@ const install = () => {
           o: Math.round(o * 1000) / 1000,
           l: b.left,
           r: b.right,
+          il: ink ? b.left - ink.l * sx : b.left,
+          ir: ink ? b.left + ink.r * sx : b.right,
           t: b.top,
           h: b.height,
           cutL,
@@ -266,14 +292,20 @@ const spikes = (frames: Frame[], skip: Set<number>) => {
     }
   })
   for (const track of tracks.values()) {
+    // Every step counts towards a glyph's pace, a faint one included: a glyph that
+    // fades out of view mid-slide still moves with its line, and judging it only
+    // on the steps before an interrupt would call the line's own start a jump.
     const moves: number[] = []
+    const shown: boolean[] = []
     for (let k = 1; k < frames.length; k++) {
       const a = track.get(k - 1)
       const b = track.get(k)
-      if (a && b && Math.max(a.o, b.o) > 0.1) moves[k] = Math.hypot(b.l - a.l, b.t - a.t)
+      if (!a || !b) continue
+      moves[k] = Math.hypot(b.l - a.l, b.t - a.t)
+      shown[k] = Math.max(a.o, b.o) > 0.1
     }
     for (let k = 1; k < frames.length; k++) {
-      if (moves[k] === undefined || skip.has(k)) continue
+      if (!shown[k] || skip.has(k)) continue
       const near: number[] = []
       for (let j = k - 3; j <= k + 3; j++) if (j !== k && moves[j] !== undefined) near.push(moves[j])
       const a = track.get(k - 1)!
@@ -289,7 +321,7 @@ const overlap = (frames: Frame[]) => {
   let max = 0
   let worst = ''
   frames.forEach((f, k) => {
-    const vis = f.items.map((x) => seen(x, 0.3)).filter((x): x is Item => !!x)
+    const vis = f.items.map((x) => seen({ ...x, l: x.il, r: x.ir }, 0.3)).filter((x): x is Item => !!x)
     for (let i = 0; i < vis.length; i++)
       for (let j = i + 1; j < vis.length; j++) {
         const a = vis[i]
@@ -299,7 +331,7 @@ const overlap = (frames: Frame[]) => {
         const ov = Math.min(a.r, b.r) - Math.max(a.l, b.l)
         if (ov > max) {
           max = ov
-          worst = `"${a.txt}" ${a.kind} over "${b.txt}" ${b.kind} by ${ov.toFixed(3)}px at step ${k} (${a.r.toFixed(3)} vs ${b.l.toFixed(3)})`
+          worst = `"${a.txt}" ${a.kind} ink over "${b.txt}" ${b.kind} by ${ov.toFixed(3)}px at step ${k} (${a.r.toFixed(3)} vs ${b.l.toFixed(3)})`
         }
       }
   })
