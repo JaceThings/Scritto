@@ -28,7 +28,6 @@ export const visibleClip = (el: HTMLElement) => {
   return { top, left, bottom, right }
 }
 
-/** What a reader sees as holding the value: the nearest ancestor that clips or paints an edge. */
 export const boundsOf = (el: HTMLElement) => {
   for (let node = el.parentElement; node; node = node.parentElement) {
     const style = getComputedStyle(node)
@@ -78,7 +77,7 @@ export const releaseChar = (el: Char) => {
   if (CHAR_POOL.length < CHAR_POOL_MAX) CHAR_POOL.push(el)
 }
 
-export const cancelAnim = (el: HTMLElement) => {
+const cancelAnim = (el: HTMLElement) => {
   const anims = el.getAnimations()
   for (let i = 0; i < anims.length; i++) anims[i].cancel()
 }
@@ -103,11 +102,6 @@ export const finishIdentityAnim = (event: AnimationPlaybackEvent) => {
 
 let clock: CSSNumberish | null = null
 
-/**
- * One start time for everything a flush animates. A flow backdates its slides
- * to the frame already painted, and a run that counter-flips a slide only
- * cancels it when both started on the same frame.
- */
 export const startClock = () => {
   clock = BROWSER ? document.timeline.currentTime : null
 }
@@ -116,7 +110,6 @@ export const stopClock = () => {
   clock = null
 }
 
-/** The flush's start time as a timestamp, so work planned against it lines up with what it animates. */
 export const clockNow = () => (typeof clock === 'number' ? clock : performance.now())
 
 export const onClock = (anim: Animation) => {
@@ -132,7 +125,6 @@ export const flip = (el: HTMLElement, dx: number, duration: number, easing: stri
   return anim
 }
 
-/** Chars grouped into words, each keeping the spaces after it, so a line can only break between words. */
 export const reconcileWords = (parent: HTMLElement, nodes: HTMLElement[], start: number, end: number) => {
   const words: [HTMLElement, HTMLElement[]][] = []
   const spare = [...parent.children].filter((el): el is HTMLElement => el.className === 'word')
@@ -157,7 +149,7 @@ export const reconcileWords = (parent: HTMLElement, nodes: HTMLElement[], start:
   )
 }
 
-export const reconcileChildren = (parent: HTMLElement, nodes: HTMLElement[], start: number, end: number) => {
+const reconcileChildren = (parent: HTMLElement, nodes: HTMLElement[], start: number, end: number) => {
   let current = parent.firstChild
   for (let i = start; i < end; i++) {
     const node = nodes[i]
@@ -187,38 +179,25 @@ const splitGraphemes = (value: string): string[] => {
   return ascii
 }
 
-/** Alignments searched either side of the flush suffix, for an end that grew or shrank. */
 const RUN_BAND = 2
 
-/** One letter shared by two unrelated words ('seven' -> 'nine') is noise, not a run. */
 const MIN_FLOAT_RUN = 2
 
-/** A run that travels must start a word in both values, or letters slide out of the middle of one. */
 const LETTER = /\p{L}/u
 
-/** A run buys its travel with its own length plus a separator's width. */
 const GROUP_WIDTH = 2
 
-const earnsTravel = (run: number, travel: number) => Math.abs(travel) <= run + GROUP_WIDTH
-
 const NUMBER = /[-\u2212]?\d[\d,_' \u00A0\u202F]*(?:\.\d+)?/g
-
-const read = (match: string) => {
-  const n = parseFloat(match.replace(/[^\d.]/g, ''))
-  if (!Number.isFinite(n)) return null
-  return /^[-\u2212]/.test(match) ? -n : n
-}
 
 const numbersOf = (value: string) => {
   const out: number[] = []
   for (const match of value.match(NUMBER) ?? []) {
-    const n = read(match)
-    if (n !== null) out.push(n)
+    const n = parseFloat(match.replace(/[^\d.]/g, ''))
+    if (Number.isFinite(n)) out.push(/^[-\u2212]/.test(match) ? -n : n)
   }
   return out
 }
 
-/** The first number that differs decides; a changed count reads as a rise. */
 export const trendOf = (prev: string, next: string) => {
   const before = numbersOf(prev)
   const after = numbersOf(next)
@@ -229,10 +208,6 @@ export const trendOf = (prev: string, next: string) => {
   return 1
 }
 
-/**
- * Longest common prefix, then the longest run either value ends with, then one
- * flush with neither end. `anchor` is 0 start, 1 end, 0.5 middle.
- */
 export const diff = (prev: HTMLElement[], newValue: string, anchor = 0) => {
   const labels = splitGraphemes(newValue)
   const lenOld = prev.length
@@ -253,32 +228,35 @@ export const diff = (prev: HTMLElement[], newValue: string, anchor = 0) => {
   let oldSuffix = lenOld - best
   let midEnd = lenNew - best
 
-  // `shift` aligns old index to new (new = old + shift), walking out from the
-  // flush suffix, nearer side first, so ties travel least.
+  // new = old + shift, walking out from the flush suffix, nearer side first so ties travel least.
   const near = lenNew < lenOld ? 1 : -1
   for (let step = 0; step <= RUN_BAND * 2; step++) {
     const shift = lenNew - lenOld + ((step + 1) >> 1) * (step & 1 ? near : -near)
-    const lo = shift < 0 ? start - shift : start // never reach back into the prefix
+    const lo = shift < 0 ? start - shift : start
     let run = 0
     for (let i = Math.min(lenOld, lenNew - shift) - 1; i >= lo; i--) {
       if (prev[i].textContent === labels[i + shift]) {
         run++
         const travel = shift - anchor * (lenNew - lenOld)
-        if (run > best && run >= MIN_FLOAT_RUN && earnsTravel(run, travel) && mayTravel(i, i + shift, travel)) {
+        if (
+          run > best &&
+          run >= MIN_FLOAT_RUN &&
+          Math.abs(travel) <= run + GROUP_WIDTH &&
+          mayTravel(i, i + shift, travel)
+        ) {
           best = run
           oldSuffix = i
           midEnd = i + shift
         }
       } else run = 0
-      if (run + i - lo <= best) break // cannot beat the run in hand
+      if (run + i - lo <= best) break
     }
   }
 
   return { prefixCount: start, suffixCount: best, oldSuffix, midEnd, labels }
 }
 
-/** y(x) for a CSS cubic-bezier, by Newton. */
-export const cubicBezierEase = (x1: number, y1: number, x2: number, y2: number) => {
+const cubicBezierEase = (x1: number, y1: number, x2: number, y2: number) => {
   const cx = 3 * x1
   const bx = 3 * (x2 - x1) - cx
   const ax = 1 - cx - bx
@@ -304,11 +282,6 @@ export const cubicBezierEase = (x1: number, y1: number, x2: number, y2: number) 
   }
 }
 
-/**
- * Where a `linear()` spring first reaches `target`, as a fraction of its run.
- * At 1 an exit's clamped opacity is 0, so its ink is gone. Anything unreadable
- * gets the conservative 1.
- */
 export const crossingFraction = (easing: string, target: number) => {
   if (!easing.startsWith('linear(') || !easing.endsWith(')')) return 1
   const stops = easing.slice(7, -1).split(',').map(Number)
@@ -323,5 +296,5 @@ export const crossingFraction = (easing: string, target: number) => {
   return 1
 }
 
-/** SHRINK_EASING in JS; keep the two in step. */
+// Must match SHRINK_EASING.
 export const shrinkEase = cubicBezierEase(0.22, 1, 0.36, 1)
