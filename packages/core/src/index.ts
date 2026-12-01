@@ -131,6 +131,24 @@ const clearRun = (section: HTMLElement) => {
 }
 
 const startOf = (rect: DOMRect, rtl: boolean) => (rtl ? rect.right : rect.left)
+
+/**
+ * Where a glyph's own box starts, to the sub-pixel, without the roll it may be
+ * partway through: offsetLeft rounds, and ink placed off a rounded edge sits up
+ * to half a pixel from where it was painted. A glyph turns about its centre, so
+ * the centre is only translated and the box's width is solved from its bounds.
+ */
+const layoutStart = (el: HTMLElement, rtl: boolean) => {
+  const rect = el.getBoundingClientRect()
+  const transform = getComputedStyle(el).transform
+  if (transform === 'none') return startOf(rect, rtl)
+  const m = new DOMMatrixReadOnly(transform)
+  const det = Math.abs(m.a * m.d) - Math.abs(m.b * m.c)
+  if (!m.is2D || Math.abs(det) < 0.05) return null
+  const width = (rect.width * Math.abs(m.d) - rect.height * Math.abs(m.c)) / det
+  const center = (rect.left + rect.right) * 0.5 - m.e
+  return rtl ? center + width * 0.5 : center - width * 0.5
+}
 const pending = new Set<Scritto>()
 let flushScheduled = false
 let flushes = 0
@@ -917,6 +935,8 @@ class Scritto extends ServerSafeHTMLElement {
     const sectionOf = (char: HTMLElement) => char.closest<HTMLElement>('.section')
 
     const exitX = (anchor: HTMLElement) => {
+      const exact = layoutStart(anchor, this._isRTL)
+      if (exact !== null) return exact
       const rect = sectionRect(sectionOf(anchor))
       const left = rect.left + anchor.offsetLeft
       return this._isRTL ? left + anchor.offsetWidth : left
