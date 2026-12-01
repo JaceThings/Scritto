@@ -71,6 +71,12 @@ const sameLine = (x: Box, y: Box) =>
 const isFlowHost = (el: EventTarget | null): el is FlowHost => el instanceof HTMLElement && 'transition' in el
 type Play = (el: HTMLElement, frames: Keyframe[], done?: () => void) => Animation
 
+/**
+ * A line that re-centres by a fraction of a pixel still moves: left unslid, it
+ * jumps that fraction the moment the value changes.
+ */
+const STILL_PX = 0.01
+
 /** Roughly a word space, so a ghost never fades on top of its old neighbour. */
 const GAP = 6
 
@@ -183,6 +189,8 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   private _pending = new Set<FlowHost>()
   /** Values pending only because one beside them changed. */
   private _relayed = new Set<FlowHost>()
+  /** The two copies a relay is carrying for each element, while they fly. */
+  private _inFlight = new Map<HTMLElement, { out: HTMLElement; into: HTMLElement }>()
   private _last: Box[] = []
   private _toBox = new Map<FlowHost, Box>()
   private _toAt = new Map<FlowHost, Box>()
@@ -310,10 +318,13 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     this._fromInk.clear()
     this._fromFade.clear()
     for (const host of this._pending) {
-      const box = this._boxOf(host)
+      // A host still being relayed is hidden behind its ghosts, and what was
+      // painted is whichever of them showed: its own box sits a fraction off.
+      const ghost = this._paintedGhost(host)
+      const box = this._boxOf(ghost ?? host)
       // A box still pinned from a roll in flight carries the band's slack past
       // its ink, and counting it again would throw the band that far out.
-      const slack = parseFloat(host.style.getPropertyValue(FLOW_SLACK_VAR)) || 0
+      const slack = ghost ? 0 : parseFloat(host.style.getPropertyValue(FLOW_SLACK_VAR)) || 0
       if (slack) {
         // A box still widening lags the ink arriving in it, and that ink is
         // what was painted.
@@ -329,8 +340,17 @@ class ScrittoFlow extends ServerSafeHTMLElement {
       // Taken now: by the time the flow knows the host changed line, its old
       // value is gone.
       const ink = host._snapshot?.()
-      if (ink) this._fromInk.set(host, { ink, at: this._lineBoxOf(host) })
+      if (ink) this._fromInk.set(host, { ink, at: ghost ? this._boxOf(ghost) : this._lineBoxOf(host) })
     }
+  }
+
+  /** The copy of an element in relay that a reader sees: the more opaque of the two. */
+  private _paintedGhost(el: HTMLElement) {
+    const flight = this._inFlight.get(el)
+    if (!flight || el.style.visibility !== 'hidden') return null
+    const shown = (ghost: HTMLElement) => (ghost.isConnected ? parseFloat(getComputedStyle(ghost).opacity) || 0 : -1)
+    const ghost = shown(flight.into) >= shown(flight.out) ? flight.into : flight.out
+    return ghost.isConnected ? ghost : null
   }
 
   _measureLast() {
@@ -411,6 +431,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   }
 
   private _drop() {
+    this._inFlight.clear()
     clearTimeout(this._settleTimer)
     this._settleTimer = undefined
     for (const anim of this._anims) anim.cancel()
@@ -546,7 +567,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
       return
     }
     const shift = this._rtl ? from.left + from.width - (to.left + to.width) : from.left - to.left
-    if (Math.abs(shift) < 0.5) return
+    if (Math.abs(shift) < STILL_PX) return
     host.style.transform = `translateX(${shift}px)`
     this._touched.push(host)
     play(host, [{ transform: `translateX(${shift}px)` }, { transform: 'none' }], () => {
@@ -786,6 +807,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     )
     const inPortal = this._portal(items, b, gutterPx, play)
     const into = this._pin(entering, b, gutterPx, inPortal ?? this._clip)
+    this._inFlight.set(el, { out, into })
     play(
       into,
       [
@@ -797,6 +819,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
         const node = inPortal ?? into
         node.remove()
         el.style.visibility = ''
+        this._inFlight.delete(el)
       },
     )
   }
@@ -816,7 +839,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
 
       if (!wrapped[i]) {
         const dx = a.left - b.left
-        if (Math.abs(dx) < 0.5) continue
+        if (Math.abs(dx) < STILL_PX) continue
         word.style.transform = `translateX(${dx}px)`
         this._touched.push(word)
         play(word, [{ transform: `translateX(${dx}px)` }, { transform: 'none' }], () => {
