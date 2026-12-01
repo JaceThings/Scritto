@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>scritto hero</title>
+    <link rel="stylesheet" href="/src/dev/dev.css" />
+  </head>
+  <body>
+    <main class="mx-auto w-full max-w-6xl px-4 py-16 sm:px-8">
+      <p class="mb-8 text-sm text-muted">
+        A centred two-line sentence whose values change line. Words and values that change line leave through the end
+        of the line they were on and arrive from behind the start of the one they land on.
+      </p>
+      <scritto-flow id="hero" class="block text-center">
+        <p class="m-0 text-[clamp(1.75rem,5vw,3.5rem)] leading-[1.35] font-light text-balance">
+          I’m looking to <scritto-text id="mode" class="inline-block font-medium"></scritto-text>
+          <scritto-text id="kind" class="inline-block font-medium"></scritto-text> in
+          <scritto-text id="where" class="inline-block font-medium"></scritto-text>.
+        </p>
+      </scritto-flow>
+    </main>
+    <script type="module" src="/src/dev/hero.ts"></script>
+  </body>
+</html>
