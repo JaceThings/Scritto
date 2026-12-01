@@ -1,5 +1,5 @@
 import { BROWSER, ServerSafeHTMLElement, onClock, shrinkEase, visibleClip } from './helpers'
-import { FLOW_SLACK_VAR, SHRINK_EASING, WIDTH_ANIM, edgeSlackPx } from './const'
+import { FLOW_FADE_VAR, FLOW_SLACK_VAR, SHRINK_EASING, WIDTH_ANIM, edgeFadePx, edgeSlackPx } from './const'
 import type { Transition } from './types'
 
 /**
@@ -20,7 +20,11 @@ type FlowHost = HTMLElement & {
   _ghostOf?: (ink: Node[]) => HTMLElement
   _lineStart?: () => HTMLElement | null
   _inkTrack?: () => { travel: number[]; total: number } | null
-  _retime?: (easing: string) => void
+  _retime?: (easing: string, duration: number) => void
+  _inkReach?: () => number
+  _exitsFresh?: () => boolean
+  _readBand?: () => void
+  _holdBand?: () => void
 }
 type Box = { left: number; top: number; width: number; height: number }
 /** A host as it read before the change: its ink, and the line box that ink starts on. */
@@ -31,6 +35,37 @@ type Travel = Map<number, number[]>
 type Item = { el: HTMLElement; a: Box; b: Box; moved: boolean }
 type Lines = { lineH: number; wrapped: boolean[]; arriving: Travel; departing: Travel; items: Item[] }
 type Pad = { left: number; right: number }
+
+/** The band's ramp is a length the mask reads, so it only opens smoothly once registered. */
+const FADE_READY =
+  BROWSER &&
+  (() => {
+    try {
+      CSS.registerProperty({ name: FLOW_FADE_VAR, syntax: '<length>', inherits: true, initialValue: '0px' })
+      return true
+    } catch (error) {
+      return (error as DOMException).name === 'InvalidModificationError'
+    }
+  })()
+
+const PORTAL_START = '--scritto-portal-start'
+const PORTAL_END = '--scritto-portal-end'
+
+/** A portal's edges are lengths its mask reads, so it only travels with the line once they are registered. */
+const PORTAL_READY =
+  BROWSER &&
+  [PORTAL_START, PORTAL_END].every((name) => {
+    try {
+      CSS.registerProperty({ name, syntax: '<length>', inherits: false, initialValue: '0px' })
+      return true
+    } catch (error) {
+      return (error as DOMException).name === 'InvalidModificationError'
+    }
+  })
+
+/** Overlap, not equal tops: a word box is the line box, a host's only its glyphs. */
+const sameLine = (x: Box, y: Box) =>
+  Math.min(x.top + x.height, y.top + y.height) - Math.max(x.top, y.top) > Math.min(x.height, y.height) * 0.5
 
 const isFlowHost = (el: EventTarget | null): el is FlowHost => el instanceof HTMLElement && 'transition' in el
 type Play = (el: HTMLElement, frames: Keyframe[], done?: () => void) => Animation
@@ -47,6 +82,9 @@ const SETTLE_SLACK = 50
 // Fades in the gutters past the text: more than a 16px stage padding is clipped.
 const GUTTER = '1rem'
 const CLIP_STYLE = `position:absolute;top:0;bottom:0;left:-${GUTTER};right:-${GUTTER};overflow:hidden;pointer-events:none;mask-image:linear-gradient(90deg,transparent,#000 ${GUTTER},#000 calc(100% - ${GUTTER}),transparent)`
+
+// The line's own edges, soft by a gutter past them: whatever crosses one has left that line.
+const PORTAL_STYLE = `position:absolute;inset:0;pointer-events:none;mask-image:linear-gradient(90deg,transparent calc(var(${PORTAL_START}) - ${GUTTER}),#000 var(${PORTAL_START}),#000 var(${PORTAL_END}),transparent calc(var(${PORTAL_END}) + ${GUTTER}))`
 
 // The first fragment, not the union: a value that wrapped spans the whole column,
 // and comparing that against the single line it becomes reads as the host jumping
@@ -132,6 +170,8 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   private _first: Box[] = []
   private _fromBox = new Map<FlowHost, Box>()
   private _fromInk = new Map<FlowHost, Seen>()
+  /** How far each band's ramp had opened when the change came, so an interrupted one carries on from there. */
+  private _fromFade = new Map<FlowHost, number>()
   private _hosts = new Set<FlowHost>()
   private _wordEls: HTMLElement[] = []
   private _insetX = 0
@@ -147,6 +187,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   private _hi = 0
   private _touched: HTMLElement[] = []
   private _settleTimer: ReturnType<typeof setTimeout> | undefined
+  private _portals = false
 
   constructor() {
     super()
@@ -201,6 +242,11 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     for (const prev of this._hosts) if (!this._pending.has(prev)) this._clearHost(prev)
     this._hosts = new Set(this._pending)
     this._resetWords()
+    // The ramp's animation went with the rest; hold it where it had opened.
+    for (const [host, fade] of this._fromFade) {
+      host.style.setProperty(FLOW_FADE_VAR, `${fade}px`)
+      host._holdBand?.()
+    }
   }
 
   private _visibleRange() {
@@ -235,8 +281,24 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     this._fromPad = this._padOf()
     this._fromBox.clear()
     this._fromInk.clear()
+    this._fromFade.clear()
     for (const host of this._pending) {
-      this._fromBox.set(host, this._boxOf(host))
+      const box = this._boxOf(host)
+      // A box still pinned from a roll in flight carries the band's slack past
+      // its ink, and counting it again would throw the band that far out.
+      const slack = parseFloat(host.style.getPropertyValue(FLOW_SLACK_VAR)) || 0
+      if (slack) {
+        // A box still widening lags the ink arriving in it, and that ink is
+        // what was painted.
+        const width = Math.max(box.width - slack, host._inkReach?.() ?? 0)
+        if (this._rtl) box.left += box.width - width
+        box.width = width
+      }
+      this._fromBox.set(host, box)
+      if (host.getAttribute('data-shrink-clip') === '') {
+        this._fromFade.set(host, parseFloat(getComputedStyle(host).getPropertyValue(FLOW_FADE_VAR)) || 0)
+        host._readBand?.()
+      }
       // Taken now: by the time the flow knows the host changed line, its old
       // value is gone.
       const ink = host._snapshot?.()
@@ -272,6 +334,9 @@ class ScrittoFlow extends ServerSafeHTMLElement {
    * fade reached it. Either read's text counts, so nothing standing is cut.
    */
   private _fitClip() {
+    // Portals already hold every ghost to its line, and a second band over
+    // theirs would square their ramps into a hard edge.
+    this._clip.style.maskImage = this._portals ? 'none' : ''
     const left = Math.min(this._fromPad.left, this._toPad.left)
     const right = Math.min(this._fromPad.right, this._toPad.right)
     this._clip.style.left = left ? `calc(${left}px - ${GUTTER})` : `-${GUTTER}`
@@ -346,13 +411,16 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     }
     // The edge's ease, not the roll's spring, which would outrun the shrink.
     const easing = this._paceOf(hosts, duration)
-    if (easing !== SHRINK_EASING) for (const host of hosts) host._retime?.(easing)
+    // Duration too: a host's runs counter the slide this flow gives it, and two
+    // tracks of one ease over different lengths drift apart mid-roll.
+    for (const host of hosts) host._retime?.(easing, duration)
     const play: Play = (el, frames, done) => {
       const anim = onClock(el.animate(frames, { duration, easing, fill: 'forwards' }))
       this._run(anim, gen, done)
       return anim
     }
 
+    this._portals = PORTAL_READY && getComputedStyle(this).textAlign === 'center'
     this._fitClip()
     const travel = this._lineTravel(hosts)
     const clipped = this._playHosts(hosts, play, travel)
@@ -393,6 +461,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
       if (this._armBand(host)) clipped = true
       this._slideHost(host, play, travel)
       this._pinWidth(host, play)
+      this._openBand(host, play)
     }
     return clipped
   }
@@ -423,6 +492,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
       return false
     }
     host.setAttribute('data-shrink-clip', '')
+    if (!this._fromFade.has(host)) host.style.setProperty(FLOW_FADE_VAR, `${edgeFadePx(host)}px`)
     return true
   }
 
@@ -447,6 +517,21 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     play(host, [{ transform: `translateX(${shift}px)` }, { transform: 'none' }], () => {
       host.style.transform = ''
     })
+  }
+
+  /**
+   * The band ends on the next word, so its ramp lies over the last glyph: at
+   * full width from the first frame it dims that glyph before anything moved.
+   * It opens on the flow's pace from wherever it stood, nothing for a new band.
+   */
+  private _openBand(host: FlowHost, play: Play) {
+    if (!FADE_READY || host.getAttribute('data-shrink-clip') !== '') return
+    const fade = edgeFadePx(host)
+    // Ink that has only now started leaving was painted whole a frame ago, and
+    // it leaves from the band's own edge: a ramp already open there dims it.
+    const opened = host._exitsFresh?.() ? 0 : Math.min(this._fromFade.get(host) ?? 0, fade)
+    if (fade - opened < 0.05) return
+    play(host, [{ [FLOW_FADE_VAR]: `${opened}px` }, { [FLOW_FADE_VAR]: `${fade}px` }])
   }
 
   private _pinWidth(host: FlowHost, play: Play) {
@@ -522,8 +607,6 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     if (at < 0) return null
     const mine = entering ? items[at].b : items[at].a
     const box = (item: Item) => (entering ? item.b : item.a)
-    const sameLine = (x: Box, y: Box) =>
-      Math.min(x.top + x.height, y.top + y.height) - Math.max(x.top, y.top) > Math.min(x.height, y.height) * 0.5
     // Arriving at the start of a line it follows what comes after it; at the
     // end, what comes before. Leaving is the mirror.
     const forward = entering === down
@@ -547,7 +630,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     return this.getBoundingClientRect().left - this._clip.getBoundingClientRect().left
   }
 
-  private _pin(ghost: HTMLElement, at: Box, gutterPx: number) {
+  private _pin(ghost: HTMLElement, at: Box, gutterPx: number, into: HTMLElement = this._clip) {
     ghost.dataset.wrapGhost = ''
     ghost.removeAttribute('data-word')
     ghost.setAttribute('aria-hidden', 'true')
@@ -555,8 +638,51 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     ghost.style.left = `${at.left + gutterPx}px`
     ghost.style.top = `${at.top}px`
     ghost.style.margin = '0'
-    this._clip.append(ghost)
+    into.append(ghost)
     return ghost
+  }
+
+  /** Where the line through `box` starts and ends, in one of the two reads. */
+  private _lineEdges(items: Item[], box: Box, read: 'a' | 'b') {
+    let lo = Infinity
+    let hi = -Infinity
+    for (const item of items) {
+      const x = item[read]
+      if (!sameLine(x, box)) continue
+      lo = Math.min(lo, x.left)
+      hi = Math.max(hi, x.left + x.width)
+    }
+    return lo <= hi ? { lo, hi } : null
+  }
+
+  /**
+   * In a centred flow every line re-centres on its own, so a ghost riding its
+   * line runs far past where that line ends, and a band fitted to the column
+   * cuts it in empty space while the words beside it stay whole. Its portal is
+   * the line's own edges instead, travelling from where they stood to where
+   * they land on the shared pace: a copy leaves through the end it rides
+   * towards and arrives from behind the one it rides in from.
+   */
+  private _portal(items: Item[], box: Box, gutterPx: number, play: Play) {
+    if (!this._portals) return null
+    const from = this._lineEdges(items, box, 'a')
+    const to = this._lineEdges(items, box, 'b')
+    const start = from ?? to
+    const end = to ?? from
+    if (!start || !end) return null
+    const portal = document.createElement('span')
+    portal.dataset.wrapPortal = ''
+    portal.setAttribute('aria-hidden', 'true')
+    portal.style.cssText = PORTAL_STYLE
+    const edges = (e: { lo: number; hi: number }) => ({
+      [PORTAL_START]: `${e.lo + gutterPx}px`,
+      [PORTAL_END]: `${e.hi + gutterPx}px`,
+    })
+    portal.style.setProperty(PORTAL_START, `${end.lo + gutterPx}px`)
+    portal.style.setProperty(PORTAL_END, `${end.hi + gutterPx}px`)
+    this._clip.append(portal)
+    play(portal, [edges(start), edges(end)])
+    return portal
   }
 
   /**
@@ -593,7 +719,8 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     this._touched.push(el)
 
     const gutterPx = this._gutterPx()
-    const out = this._pin(leaving, a, gutterPx)
+    const outPortal = this._portal(items, a, gutterPx, play)
+    const out = this._pin(leaving, a, gutterPx, outPortal ?? this._clip)
     play(
       out,
       [
@@ -601,9 +728,10 @@ class ScrittoFlow extends ServerSafeHTMLElement {
         { opacity: 0, offset: 0.5 },
         { opacity: 0, transform: `translateX(${leaveX}px)`, offset: 1 },
       ],
-      () => out.remove(),
+      () => (outPortal ?? out).remove(),
     )
-    const into = this._pin(entering, b, gutterPx)
+    const inPortal = this._portal(items, b, gutterPx, play)
+    const into = this._pin(entering, b, gutterPx, inPortal ?? this._clip)
     play(
       into,
       [
@@ -612,7 +740,8 @@ class ScrittoFlow extends ServerSafeHTMLElement {
         { opacity: 1, transform: 'none', offset: 1 },
       ],
       () => {
-        into.remove()
+        const node = inPortal ?? into
+        node.remove()
         el.style.visibility = ''
       },
     )

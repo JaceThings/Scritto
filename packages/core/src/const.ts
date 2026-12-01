@@ -27,7 +27,11 @@ export const WIDTH_ANIM = 'scritto-width'
 // The box converges on its width asymptotically, so a ramp inside it would dim
 // the last glyph the whole way and pop when the mask lifted. EDGE_SLACK widens
 // the mask's box past the content and a negative end margin takes that back.
-const EDGE_FADE = '0.3em'
+const EDGE_FADE_EM = 0.3
+const EDGE_FADE = `${EDGE_FADE_EM}em`
+
+/** How wide the band's ramp is, for a box that has to start with the ramp past its ink. */
+export const edgeFadePx = (el: HTMLElement) => (parseFloat(getComputedStyle(el).fontSize) || 16) * EDGE_FADE_EM
 
 /** How far past the content the mask's box reaches, in em. */
 const EDGE_SLACK = 0.4
@@ -35,7 +39,8 @@ const EDGE_SLACK = 0.4
 export const edgeSlackPx = (el: HTMLElement) => (parseFloat(getComputedStyle(el).fontSize) || 16) * EDGE_SLACK
 
 /** Room above and below the line for a descender and its blur, in em. */
-const BLOCK_SLACK = 0.5
+export const BLOCK_SLACK_EM = 0.5
+const BLOCK_SLACK = BLOCK_SLACK_EM
 
 export const blockSlackPx = (el: HTMLElement) => (parseFloat(getComputedStyle(el).fontSize) || 16) * BLOCK_SLACK
 
@@ -49,9 +54,16 @@ const ROOM = 'var(--scritto-exit-room, 0px)'
  */
 export const FLOW_SLACK_VAR = '--scritto-flow-slack'
 
+/** How far the band's ramp has opened while a flow pins the box, animated with the box. */
+export const FLOW_FADE_VAR = '--scritto-flow-fade'
+
 /** How far the wipe below has swept across a line's ink, animated per group. */
 export const WIPE_VAR = '--scritto-exit-wipe'
 const WIPE = `var(${WIPE_VAR}, 0px)`
+
+/** How far a wipe's ramp has opened, animated per group with its sweep. */
+export const WIPE_FADE_VAR = '--scritto-exit-wipe-fade'
+const WIPE_FADE = `var(${WIPE_FADE_VAR}, ${EDGE_FADE})`
 
 const mask = (stops: string, overscale = false) =>
   ['-webkit-', ''].map(
@@ -86,14 +98,16 @@ const clipRules = () => {
         // Only the end side is inset, and the end is the left one in RTL.
         const leftInset = rtl && inset ? inset.replace(' - ', ' + ') : ''
         const rightInset = rtl ? '' : inset
+        // A pinned flow host opens its ramp as it goes, so the first frame dims nothing.
+        const fade = inset ? `var(${FLOW_FADE_VAR}, ${EDGE_FADE})` : EDGE_FADE
         const stops = [
           left
             ? leftInset
-              ? `transparent calc(${ROOM}${leftInset}), #000 calc(${ROOM}${leftInset} + ${EDGE_FADE})`
+              ? `transparent calc(${ROOM}${leftInset}), #000 calc(${ROOM}${leftInset} + ${fade})`
               : `transparent ${ROOM}, #000 calc(${ROOM} + ${EDGE_FADE})`
             : '#000 0',
           right
-            ? `#000 calc(100% - ${ROOM}${rightInset} - ${EDGE_FADE}), transparent calc(100% - ${ROOM}${rightInset})`
+            ? `#000 calc(100% - ${ROOM}${rightInset} - ${fade}), transparent calc(100% - ${ROOM}${rightInset})`
             : '#000 100%',
         ].join(', ')
         // Overscaled vertically: the band only ever cuts horizontally, so a
@@ -122,8 +136,8 @@ const wipeRules = () =>
   [false, true]
     .map((rtl) => {
       const stops = rtl
-        ? `transparent ${WIPE}, #000 calc(${WIPE} + ${EDGE_FADE}), #000 100%`
-        : `#000 0, #000 calc(100% - ${WIPE} - ${EDGE_FADE}), transparent calc(100% - ${WIPE})`
+        ? `transparent ${WIPE}, #000 calc(${WIPE} + ${WIPE_FADE}), #000 100%`
+        : `#000 0, #000 calc(100% - ${WIPE} - ${WIPE_FADE}), transparent calc(100% - ${WIPE})`
       return `
   .exits > [inert][data-wipe]${rtl ? ':dir(rtl)' : ''} {${mask(stops)}
     padding: ${BLOCK_SLACK}em !important;
@@ -140,8 +154,8 @@ const startWipeRules = () =>
   [false, true]
     .map((rtl) => {
       const stops = rtl
-        ? `#000 0, #000 calc(100% - ${WIPE} - ${EDGE_FADE}), transparent calc(100% - ${WIPE})`
-        : `transparent ${WIPE}, #000 calc(${WIPE} + ${EDGE_FADE}), #000 100%`
+        ? `#000 0, #000 calc(100% - ${WIPE} - ${WIPE_FADE}), transparent calc(100% - ${WIPE})`
+        : `transparent ${WIPE}, #000 calc(${WIPE} + ${WIPE_FADE}), #000 100%`
       return `
   .exits > [inert][data-wipe='start']${rtl ? ':dir(rtl)' : ''} {${mask(stops)}
   }`

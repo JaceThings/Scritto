@@ -27,12 +27,17 @@ import {
   BOUNCE_TRANSITION,
   CONFIG,
   DEFAULT_TRANSITION,
+  BLOCK_SLACK_EM,
+  FLOW_FADE_VAR,
+  FLOW_SLACK_VAR,
   SHRINK_EASING,
   SPACE,
   STYLES,
   WIDTH_ANIM,
+  WIPE_FADE_VAR,
   WIPE_VAR,
   blockSlackPx,
+  edgeFadePx,
   edgeSlackPx,
 } from './const'
 import { ScrittoFlow, playFlows, prepareFlows, type ScrittoChangeDetail } from './flow'
@@ -83,6 +88,18 @@ const WIPE_READY =
     } catch (error) {
       // A second copy of this module registered it first; anything else is a
       // browser that cannot, and the ink is left to fade on its own opacity.
+      return (error as DOMException).name === 'InvalidModificationError'
+    }
+  })()
+
+/** The wipe's ramp opens from nothing, which takes it registered as well; unregistered, it is the full ramp throughout. */
+const WIPE_FADE_READY =
+  WIPE_READY &&
+  (() => {
+    try {
+      CSS.registerProperty({ name: WIPE_FADE_VAR, syntax: '<length>', inherits: false, initialValue: '0px' })
+      return true
+    } catch (error) {
       return (error as DOMException).name === 'InvalidModificationError'
     }
   })()
@@ -189,6 +206,8 @@ class Scritto extends ServerSafeHTMLElement {
   private _exits = createEl('span', 'exits')
   private _chars: HTMLElement[] = []
   private _exitingChars: ExitEntry[] = []
+  /** Where this commit's own exit groups start in `_exitingChars`; the ones before it are already placed. */
+  private _freshExits = 0
   private _exitWrapped = false
   private _exitQueue: QueuedExit[] = []
   /** Held across commits: rapid updates leave earlier exit groups standing. */
@@ -197,6 +216,7 @@ class Scritto extends ServerSafeHTMLElement {
   private _anchor: number | null = null
   private _room = { start: Infinity, end: Infinity }
   private _exitTail = 0
+  private _exitFlush = -1
   /** Held apart from `_anims`, which every commit cancels. */
   private _widthAnims: Animation[] = []
   private _widthTo: number | null = null
@@ -209,6 +229,8 @@ class Scritto extends ServerSafeHTMLElement {
   private _widthLead = 0
   /** How far a box widening in a flow has to have got, by time, to cover its arriving ink. */
   private _flowTrack: { travel: number[]; total: number; flush: number } | null = null
+  /** Ink still leaving, and the band each of its groups keeps once the flow re-pins the box. */
+  private _bandHold: { group: HTMLElement; at: number; fade: number }[] = []
   /** Edges locked to a travelling run, held apart from `_anims` so the next commit leaves the ink they hide hidden. */
   private _runWipes: Animation[] = []
   private _blockified = false
@@ -332,7 +354,9 @@ class Scritto extends ServerSafeHTMLElement {
     }
     this._cancelTracked()
     this._exitTail = 0
+    this._exitFlush = flushes
     this._exitWrapped = false
+    this._freshExits = this._exitingChars.length
     this._queueExit(this._chars.slice(plan.prefixCount, plan.oldSuffix), plan.exitingX, plan.exitGlyphs)
     this._queueExit(plan.exitingTail, plan.tailX, plan.tailGlyphs)
     this._commit(plan.next, plan.prefixCount, plan.midEnd, plan.suffixCount)
@@ -398,7 +422,10 @@ class Scritto extends ServerSafeHTMLElement {
     // row's start rather than the page.
     const inFlow = !!this.closest('scritto-flow')
     const carried = inFlow ? plan.fromEdge - edge : 0
-    for (let i = 0; i < this._exitingChars.length; i++) {
+    // In a flow the host is slid back onto where it was painted, so ink still
+    // leaving from an earlier commit is already in place: its x was read
+    // against a row that has since moved, and re-placing it jumps it there.
+    for (let i = inFlow ? this._freshExits : 0; i < this._exitingChars.length; i++) {
       const [el, x, y] = this._exitingChars[i]
       el.style.transform = `translate(${x - edge - carried}px, ${y}px)`
     }
@@ -443,9 +470,9 @@ class Scritto extends ServerSafeHTMLElement {
   }
 
   /** The kept runs cancel the flow's slide, so they take whatever pace the flow settled on. */
-  _retime(easing: string) {
-    for (let i = 0; i < this._anims.length; i++) this._anims[i].effect?.updateTiming({ easing })
-    for (let i = 0; i < this._runWipes.length; i++) this._runWipes[i].effect?.updateTiming({ easing })
+  _retime(easing: string, duration: number) {
+    for (let i = 0; i < this._anims.length; i++) this._anims[i].effect?.updateTiming({ easing, duration })
+    for (let i = 0; i < this._runWipes.length; i++) this._runWipes[i].effect?.updateTiming({ easing, duration })
   }
 
   /**
@@ -475,10 +502,14 @@ class Scritto extends ServerSafeHTMLElement {
         if (left ? centre >= fromLeft || g.right <= run.left : centre <= fromRight || g.left >= run.right) continue
         const from = left ? g.right + pad - fromLeft : fromRight - (g.left - pad)
         group.setAttribute('data-wipe', left === this._isRTL ? 'start' : '')
+        // The edge starts on the run, a space past the ink; a ramp already open
+        // there dims the last glyph before the run has moved.
+        const fade = WIPE_FADE_READY ? { [WIPE_FADE_VAR]: ['0px', `${edgeFadePx(this)}px`] } : {}
+        if (WIPE_FADE_READY) group.style.setProperty(WIPE_FADE_VAR, `${edgeFadePx(this)}px`)
         this._runWipes.push(
           onClock(
             group.animate(
-              { [WIPE_VAR]: [`${from}px`, `${from + Math.abs(dx)}px`] },
+              { [WIPE_VAR]: [`${from}px`, `${from + Math.abs(dx)}px`], ...fade },
               { duration: total, easing: SHRINK_EASING, fill: 'forwards' },
             ),
           ),
@@ -493,6 +524,62 @@ class Scritto extends ServerSafeHTMLElement {
       const anim = flip(section.children[i] as HTMLElement, dx, total, SHRINK_EASING, true)
       if (anim) this._anims.push(anim)
     }
+  }
+
+  /**
+   * A flow pins the band for one commit's ink, and the next commit opens it
+   * again from nothing for its own. Ink still leaving from before would come
+   * out from under the ramp it was fading through, so each of its groups keeps
+   * the band where it stood, on its own box: read before anything moves, worn
+   * once the flow lets go of the box.
+   */
+  _readBand() {
+    this._bandHold = []
+    if (this.getAttribute('data-shrink-clip') !== '' || !this._exitingChars.length) return
+    const box = this.getBoundingClientRect()
+    const slack = parseFloat(this.style.getPropertyValue(FLOW_SLACK_VAR)) || 0
+    const fade = parseFloat(getComputedStyle(this).getPropertyValue(FLOW_FADE_VAR)) || 0
+    const end = this._isRTL ? box.left + slack : box.right - slack
+    const pad = blockSlackPx(this)
+    for (const [group] of this._exitingChars) {
+      if (group.hasAttribute('data-wipe')) continue
+      const r = group.getBoundingClientRect()
+      const at = this._isRTL ? r.right + pad - end : end - r.left + pad
+      const held = Number(group.dataset.band ?? Infinity)
+      this._bandHold.push({ group, at: Math.min(at, held), fade })
+    }
+  }
+
+  _holdBand() {
+    const pad = `${BLOCK_SLACK_EM}em`
+    for (const { group, at, fade } of this._bandHold) {
+      group.dataset.band = `${at}`
+      group.dataset.bandFade = `${fade}`
+      const stops = this._isRTL
+        ? `transparent calc(100% - ${at}px), #000 calc(100% - ${at - fade}px)`
+        : `#000 ${at - fade}px, transparent ${at}px`
+      for (const prefix of ['-webkit-', '']) {
+        group.style.setProperty(`${prefix}mask-image`, `linear-gradient(90deg, ${stops})`)
+        group.style.setProperty(`${prefix}mask-repeat`, 'no-repeat')
+        group.style.setProperty(`${prefix}mask-size`, '100% 400%')
+        group.style.setProperty(`${prefix}mask-position`, '0 50%')
+      }
+      group.style.setProperty('padding', pad, 'important')
+      group.style.setProperty('margin', `-${pad}`, 'important')
+    }
+    this._bandHold = []
+  }
+
+  /** How far the value's laid-out ink reaches from the box's start edge, overhang included. */
+  _inkReach() {
+    const box = this.getBoundingClientRect()
+    let reach = 0
+    for (const section of [this._prefix, this._middle, this._suffix, this._tail]) {
+      const r = section.getBoundingClientRect()
+      if (!r.width) continue
+      reach = Math.max(reach, this._isRTL ? box.right - r.left : r.right - box.left)
+    }
+    return reach
   }
 
   /** The value as it reads now, stripped of its rolls, for a flow to carry between lines. */
@@ -790,6 +877,7 @@ class Scritto extends ServerSafeHTMLElement {
   _clearBand() {
     if (this._exitingChars.length) return
     this.style.removeProperty('--scritto-exit-room')
+    this.style.removeProperty(FLOW_FADE_VAR)
     this.removeAttribute('data-shrink-clip')
   }
 
@@ -902,7 +990,14 @@ class Scritto extends ServerSafeHTMLElement {
 
   /** How far past `transition.duration` this update's exits run. */
   _exitTailMs() {
-    return this._exitTail
+    // A value the flow only relayed planned no exits in this flush, and the tail
+    // it kept from an earlier one would stretch every slide in the row.
+    return this._exitFlush === flushes ? this._exitTail : 0
+  }
+
+  /** Whether this flush sent any ink of its own out. */
+  _exitsFresh() {
+    return this._exitFlush === flushes && this._exitingChars.length > this._freshExits
   }
 
   _exitEndPx() {
@@ -970,6 +1065,7 @@ class Scritto extends ServerSafeHTMLElement {
       const sweep = Math.ceil(from + width - keeps + pad + ramp)
       if (sweep <= 0) continue
       group.toggleAttribute('data-wipe', true)
+      if (WIPE_FADE_READY) group.style.setProperty(WIPE_FADE_VAR, `${edgeFadePx(this)}px`)
       onClock(
         group.animate(
           { [WIPE_VAR]: ['0px', `${sweep}px`] },
