@@ -671,6 +671,12 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     return { lo: left, hi: right }
   }
 
+  // A value that wraps has only its first fragment for a box, but its copy runs the whole value on one line.
+  private _withCopy(run: { lo: number; hi: number }, copy: HTMLElement) {
+    const box = boxOf(copy, this.getBoundingClientRect(), this._insetX, this._insetY)
+    return { lo: Math.min(run.lo, box.left), hi: Math.max(run.hi, box.left + box.width) }
+  }
+
   private _lineEdges(items: Item[], box: Box, read: 'a' | 'b') {
     let lo = Infinity
     let hi = -Infinity
@@ -761,7 +767,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     const outPortal = this._portal(items, a, gutterPx, play)
     const out = this._pin(leaving, a, gutterPx, outPortal ?? this._clip)
     if (outPortal && outEnd && leaveX !== 0) {
-      const run = this._runBounds(el, items, 'a') ?? { lo: a.left, hi: a.left + a.width }
+      const run = this._withCopy(this._runBounds(el, items, 'a') ?? { lo: a.left, hi: a.left + a.width }, out)
       const travel =
         leaveX > 0 ? Math.max(leaveX, outEnd.hi + 2 * fade - run.lo) : Math.min(leaveX, outEnd.lo - 2 * fade - run.hi)
       const anim = play(out, [{ opacity: shown, transform: 'none' }, { opacity: shown, transform: `translateX(${travel}px)` }])
@@ -788,7 +794,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     const into = this._pin(entering, b, gutterPx, inPortal ?? this._clip)
     this._inFlight.set(el, { out, into })
     if (inPortal && inStart && enterX !== 0) {
-      const run = this._runBounds(el, items, 'b') ?? { lo: b.left, hi: b.left + b.width }
+      const run = this._withCopy(this._runBounds(el, items, 'b') ?? { lo: b.left, hi: b.left + b.width }, into)
       const from =
         enterX < 0 ? Math.min(enterX, inStart.lo - 2 * fade - run.hi) : Math.max(enterX, inStart.hi + 2 * fade - run.lo)
       play(into, [{ transform: `translateX(${from}px)` }, { transform: 'none' }], done(inPortal))
