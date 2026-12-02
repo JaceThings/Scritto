@@ -121,7 +121,7 @@ Sizes are gzipped and measured by `bun run size` against the built output, not e
 
 | Package | npm | Size | Description |
 |---|---|---|---|
-| `@scritto/core` | [![npm](https://img.shields.io/npm/v/%40scritto%2Fcore?label=)](https://www.npmjs.com/package/@scritto/core) | 16.37 KB | Framework-agnostic web component |
+| `@scritto/core` | [![npm](https://img.shields.io/npm/v/%40scritto%2Fcore?label=)](https://www.npmjs.com/package/@scritto/core) | 16.48 KB | Framework-agnostic web component |
 | `@scritto/react` | [![npm](https://img.shields.io/npm/v/%40scritto%2Freact?label=)](https://www.npmjs.com/package/@scritto/react) | 0.58 KB | React component |
 | `@scritto/vue` | [![npm](https://img.shields.io/npm/v/%40scritto%2Fvue?label=)](https://www.npmjs.com/package/@scritto/vue) | 0.68 KB | Vue component |
 | `@scritto/svelte` | [![npm](https://img.shields.io/npm/v/%40scritto%2Fsvelte?label=)](https://www.npmjs.com/package/@scritto/svelte) | 0.50 KB | Svelte component |

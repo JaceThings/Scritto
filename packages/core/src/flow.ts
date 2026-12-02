@@ -569,14 +569,34 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     })
   }
 
-  /** The band's ramp lies over the last glyph, so it opens on the flow's pace rather than dimming it at once. */
+  /**
+   * The band's ramp spans only the ink its edge has already crossed, up to the portals' feather: a glyph is never
+   * dimmed before the edge reaches it, and never cut by a step once it has.
+   */
   private _openBand(host: FlowHost, play: Play) {
     if (!FADE_READY || host.getAttribute('data-shrink-clip') !== '') return
-    const fade = edgeFadePx(host)
-    // Ink only now leaving was painted whole a frame ago; an already open ramp would dim it.
-    const opened = host._exitsFresh?.() ? 0 : Math.min(this._fromFade.get(host) ?? 0, fade)
-    if (fade - opened < 0.05) return
-    play(host, [{ [FLOW_FADE_VAR]: `${opened}px` }, { [FLOW_FADE_VAR]: `${fade}px` }])
+    // GUTTER, the feather a portal's edge has, in px.
+    const feather = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+    const fromW = this._fromBox.get(host)?.width ?? 0
+    const toW = this._toBox.get(host)?.width ?? 0
+    // The edge rides the pinned width; unpinned, it stands at the new value's end.
+    const edge0 = host.style.width ? fromW : toW
+    const inkEnd = host._exitEndPx?.() ?? edge0
+    const crossed = (p: number) => Math.min(Math.max(inkEnd - (edge0 + (toW - edge0) * p), 0), feather)
+    const stops = [0, 1]
+    if (Math.abs(toW - edge0) >= 0.5) {
+      for (const at of [0, feather]) {
+        const p = (inkEnd - edge0 - at) / (toW - edge0)
+        if (p > 0 && p < 1) stops.push(p)
+      }
+    }
+    stops.sort((a, b) => a - b)
+    // Ink already crossing when the change came keeps the ramp it was shown with.
+    const opened = host._exitsFresh?.() ? crossed(0) : Math.min(this._fromFade.get(host) ?? 0, feather)
+    play(
+      host,
+      stops.map((p) => ({ [FLOW_FADE_VAR]: `${p === 0 ? opened : crossed(p)}px`, offset: p })),
+    )
   }
 
   private _pinWidth(host: FlowHost, play: Play) {
