@@ -477,13 +477,15 @@ class Scritto extends ServerSafeHTMLElement {
   }
 
   /** The box opens on its closing pace, so an arriving glyph waits for it or lands on the next word. */
-  _paceEnters(duration: number, fromW: number, toW: number) {
+  _paceEnters(duration: number, fromW: number, toW: number, atEnd = false) {
     const arriving = this._arriving
     if (arriving?.flush !== flushes) return
     const showsAt = crossingFraction(this.transition.easing, 0.15) * this.transition.duration
     const grows = toW - fromW >= 0.5
     for (const { start, end, delay, anim } of arriving.ink) {
-      let need = grows ? Math.min((end - fromW) / (toW - fromW), 1 - 0.5 / (toW - fromW)) : 0
+      // Held to the end edge, the box opens from its start, so a glyph waits for that edge to pass its own start.
+      const opens = atEnd ? toW - start : end
+      let need = grows ? Math.min((opens - fromW) / (toW - fromW), 1 - 0.5 / (toW - fromW)) : 0
       for (const run of arriving.runs) {
         const gap = run.before ? run.edge - end : start - run.edge
         if (gap < -0.5) continue
@@ -493,6 +495,10 @@ class Scritto extends ServerSafeHTMLElement {
       const wait = easeAt(shrinkEase, need) * duration - showsAt
       if (wait > delay) anim.effect?.updateTiming({ delay: wait })
     }
+  }
+
+  _exitGroups() {
+    return this._exitingChars.map(([group]) => group)
   }
 
   _fadeFrom(opacity: number, duration: number) {

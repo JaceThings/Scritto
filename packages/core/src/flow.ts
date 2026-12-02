@@ -1,5 +1,14 @@
 import { BROWSER, ServerSafeHTMLElement, onClock, visibleClip } from './helpers'
-import { FLOW_FADE_VAR, FLOW_SLACK_VAR, GHOST_TYPE, SHRINK_EASING, WIDTH_ANIM, edgeFadePx, edgeSlackPx } from './const'
+import {
+  FLOW_FADE_VAR,
+  FLOW_SLACK_VAR,
+  GHOST_TYPE,
+  SHRINK_EASING,
+  WIDTH_ANIM,
+  blockSlackPx,
+  edgeFadePx,
+  edgeSlackPx,
+} from './const'
 import type { Transition } from './types'
 
 /** `before` precedes any read, `commit` lands the new values before anything is measured, `after` follows each host's plan. */
@@ -15,7 +24,8 @@ type FlowHost = HTMLElement & {
   _snapshot?: () => Node[]
   _ghostOf?: (ink: Node[]) => HTMLElement
   _lineStart?: () => HTMLElement | null
-  _paceEnters?: (duration: number, fromW: number, toW: number) => void
+  _paceEnters?: (duration: number, fromW: number, toW: number, atEnd?: boolean) => void
+  _exitGroups?: () => HTMLElement[]
   _fadeFrom?: (opacity: number, duration: number) => void
   _retime?: (easing: string, duration: number) => void
   _inkReach?: () => number
@@ -185,6 +195,9 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   private _touched: HTMLElement[] = []
   private _settleTimer: ReturnType<typeof setTimeout> | undefined
   private _portals = false
+  private _atEnd = false
+  // Exit rides stay where they reached when a change cuts in, so they are committed rather than dropped.
+  private _rides: Animation[] = []
   private _fromH = 0
   private _toH = 0
   // The natural height an ease is heading for: the box is shorter than its lines until it lands.
@@ -432,6 +445,13 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     this._clip.style.maskImage = CLIP_MASK
     clearTimeout(this._settleTimer)
     this._settleTimer = undefined
+    for (const ride of this._rides) {
+      try {
+        ride.commitStyles()
+      } catch {}
+      ride.cancel()
+    }
+    this._rides.length = 0
     for (const anim of this._anims) anim.cancel()
     this._anims.length = 0
     for (const child of [...this._clip.children]) if (!this._leaving.has(child)) child.remove()
@@ -473,6 +493,8 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     }
 
     this._portals = PORTAL_READY
+    const align = getComputedStyle(this).textAlign
+    this._atEnd = align === 'end' || align === (this._rtl ? 'left' : 'right')
     this._fitClip()
     this._easeHeight(play)
     const travel = this._lineTravel(hosts)
@@ -508,11 +530,13 @@ class ScrittoFlow extends ServerSafeHTMLElement {
       const fromW = this._fromBox.get(host)?.width ?? 0
       const toW = this._toBox.get(host)?.width ?? 0
       const single = host.getClientRects().length < 2
-      if (this._armBand(host)) clipped = true
+      // On an end-aligned line a value opens and closes from its start, so its ink holds to the end edge.
+      const atEnd = this._atEnd && single && Math.abs(toW - fromW) >= 0.5
+      if (!atEnd && this._armBand(host)) clipped = true
       this._slideHost(host, play, travel)
-      this._pinWidth(host, play)
+      this._pinWidth(host, play, atEnd)
       this._openBand(host, play)
-      host._paceEnters?.(this._duration, single ? fromW : toW, toW)
+      host._paceEnters?.(this._duration, single ? fromW : toW, toW, atEnd)
     }
     return clipped
   }
@@ -599,7 +623,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     )
   }
 
-  private _pinWidth(host: FlowHost, play: Play) {
+  private _pinWidth(host: FlowHost, play: Play, atEnd: boolean) {
     const fromW = this._fromBox.get(host)?.width ?? 0
     const toW = this._toBox.get(host)?.width ?? 0
     if (Math.abs(toW - fromW) < 0.5 || host.getClientRects().length > 1) return
@@ -620,6 +644,24 @@ class ScrittoFlow extends ServerSafeHTMLElement {
       () => this._clearHost(host),
     )
     anim.id = WIDTH_ANIM
+    if (atEnd) this._holdToEnd(host, play, toW - fromW)
+  }
+
+  /** The box keeps its start-aligned layout; its ink rides back by what the start edge travels, as a lone value's does. */
+  private _holdToEnd(host: FlowHost, play: Play, grow: number) {
+    play(host, [{ textIndent: `${-grow}px` }, { textIndent: '0px' }])
+    const dx = this._rtl ? -grow : grow
+    for (const group of host._exitGroups?.() ?? []) {
+      const at = parseFloat(getComputedStyle(group).translate) || 0
+      const ride = play(group, [{ translate: `${at}px` }, { translate: `${at + dx}px` }])
+      this._anims = this._anims.filter((anim) => anim !== ride)
+      this._rides.push(ride)
+    }
+    // Closing, the start edge crosses the old ink, so that side is the one masked.
+    if (grow < 0) {
+      host.setAttribute('data-shrink-clip', 'start')
+      host.style.setProperty('--scritto-exit-room', `${Math.ceil(-grow + blockSlackPx(host))}px`)
+    }
   }
 
   private _lineTravel(hosts: FlowHost[]): Lines {
