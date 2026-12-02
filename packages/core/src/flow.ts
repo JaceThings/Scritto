@@ -74,7 +74,8 @@ const GAP = 6
 const SETTLE_SLACK = 50
 
 const GUTTER = '1rem'
-const CLIP_STYLE = `position:absolute;top:0;bottom:0;left:-${GUTTER};right:-${GUTTER};overflow:hidden;pointer-events:none;mask-image:linear-gradient(90deg,transparent,#000 ${GUTTER},#000 calc(100% - ${GUTTER}),transparent)`
+const CLIP_MASK = `linear-gradient(90deg,transparent,#000 ${GUTTER},#000 calc(100% - ${GUTTER}),transparent)`
+const CLIP_STYLE = `position:absolute;top:0;bottom:0;left:-${GUTTER};right:-${GUTTER};overflow:hidden;pointer-events:none;mask-image:${CLIP_MASK}`
 
 const PORTAL_STYLE = `position:absolute;inset:0;pointer-events:none;mask-image:linear-gradient(90deg,transparent calc(var(${PORTAL_START}) - ${GUTTER}),#000 var(${PORTAL_START}),#000 var(${PORTAL_END}),transparent calc(var(${PORTAL_END}) + ${GUTTER}))`
 
@@ -381,7 +382,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
 
   private _fitClip() {
     // Portals already hold each ghost to its line; a band over them squares their ramps.
-    this._clip.style.maskImage = this._portals ? 'none' : ''
+    this._clip.style.maskImage = this._portals ? 'none' : CLIP_MASK
     const left = Math.min(this._fromPad.left, this._toPad.left)
     const right = Math.min(this._fromPad.right, this._toPad.right)
     this._clip.style.left = left ? `calc(${left}px - ${GUTTER})` : `-${GUTTER}`
@@ -417,6 +418,8 @@ class ScrittoFlow extends ServerSafeHTMLElement {
 
   private _drop() {
     this._inFlight.clear()
+    // At rest the clip keeps its band: portals only stand in for it while they run.
+    this._clip.style.maskImage = CLIP_MASK
     clearTimeout(this._settleTimer)
     this._settleTimer = undefined
     for (const anim of this._anims) anim.cancel()
@@ -459,7 +462,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
       return anim
     }
 
-    this._portals = PORTAL_READY && getComputedStyle(this).textAlign === 'center'
+    this._portals = PORTAL_READY
     this._fitClip()
     const travel = this._lineTravel(hosts)
     const clipped = this._playHosts(hosts, play, travel)
@@ -690,7 +693,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     return lo <= hi ? { lo, hi } : null
   }
 
-  /** Each line re-centres on its own, so a ghost's portal is its line's edges, travelling on the shared pace. */
+  /** Each line keeps its own edges, centred or not, so a ghost's portal is its line's edges, travelling on the shared pace. */
   private _portal(items: Item[], box: Box, gutterPx: number, play: Play) {
     if (!this._portals) return null
     const from = this._lineEdges(items, box, 'a')
@@ -766,10 +769,14 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     const outEnd = this._lineEdges(items, a, 'b') ?? this._lineEdges(items, a, 'a')
     const outPortal = this._portal(items, a, gutterPx, play)
     const out = this._pin(leaving, a, gutterPx, outPortal ?? this._clip)
-    if (outPortal && outEnd && leaveX !== 0) {
+    // Beside a word that keeps its place, as on a start-aligned line, a copy still leaves by the line's far end.
+    const onward = down === this._rtl ? -1 : 1
+    if (outPortal && outEnd) {
       const run = this._withCopy(this._runBounds(el, items, 'a') ?? { lo: a.left, hi: a.left + a.width }, out)
       const travel =
-        leaveX > 0 ? Math.max(leaveX, outEnd.hi + 2 * fade - run.lo) : Math.min(leaveX, outEnd.lo - 2 * fade - run.hi)
+        (leaveX || onward) > 0
+          ? Math.max(leaveX, outEnd.hi + 2 * fade - run.lo)
+          : Math.min(leaveX, outEnd.lo - 2 * fade - run.hi)
       const anim = play(out, [{ opacity: shown, transform: 'none' }, { opacity: shown, transform: `translateX(${travel}px)` }])
       const own = new Set<Animation>([anim, ...outPortal.getAnimations()])
       this._anims = this._anims.filter((x) => !own.has(x))
@@ -793,10 +800,12 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     const inPortal = this._portal(items, b, gutterPx, play)
     const into = this._pin(entering, b, gutterPx, inPortal ?? this._clip)
     this._inFlight.set(el, { out, into })
-    if (inPortal && inStart && enterX !== 0) {
+    if (inPortal && inStart) {
       const run = this._withCopy(this._runBounds(el, items, 'b') ?? { lo: b.left, hi: b.left + b.width }, into)
       const from =
-        enterX < 0 ? Math.min(enterX, inStart.lo - 2 * fade - run.hi) : Math.max(enterX, inStart.hi + 2 * fade - run.lo)
+        (enterX || -onward) < 0
+          ? Math.min(enterX, inStart.lo - 2 * fade - run.hi)
+          : Math.max(enterX, inStart.hi + 2 * fade - run.lo)
       play(into, [{ transform: `translateX(${from}px)` }, { transform: 'none' }], done(inPortal))
     } else {
       play(
