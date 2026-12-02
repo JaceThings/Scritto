@@ -482,14 +482,22 @@ class Scritto extends ServerSafeHTMLElement {
       const fromLeft = run.left + dx
       const fromRight = run.right + dx
       for (const [group] of this._exitingChars) {
-        if (group.hasAttribute('data-wipe')) continue
         const g = group.getBoundingClientRect()
         if (Math.min(g.bottom, run.bottom) - Math.max(g.top, run.top) <= Math.min(g.height, run.height) * 0.5) continue
         const centre = centerX(g)
         const left = dx > 0
         if (left ? centre >= fromLeft || g.right <= run.left : centre <= fromRight || g.left >= run.right) continue
-        const from = left ? g.right + pad - fromLeft : fromRight - (g.left - pad)
-        group.setAttribute('data-wipe', left === this._isRTL ? 'start' : '')
+        const side = left === this._isRTL ? 'start' : ''
+        let from = left ? g.right + pad - fromLeft : fromRight - (g.left - pad)
+        if (group.hasAttribute('data-wipe')) {
+          // Wiped by an earlier change: re-aimed at this slide from where it stands, never uncovering ink.
+          if (group.getAttribute('data-wipe') !== side) continue
+          from = Math.max(from, parseFloat(getComputedStyle(group).getPropertyValue(WIPE_VAR)) || 0)
+          for (const a of group.getAnimations()) {
+            if ((a.effect as KeyframeEffect | null)?.getKeyframes().some((k) => k[WIPE_VAR] !== undefined)) a.cancel()
+          }
+        }
+        group.setAttribute('data-wipe', side)
         const fade = WIPE_FADE_READY ? { [WIPE_FADE_VAR]: ['0px', `${edgeFadePx(this)}px`] } : {}
         if (WIPE_FADE_READY) group.style.setProperty(WIPE_FADE_VAR, `${edgeFadePx(this)}px`)
         this._runWipes.push(
@@ -1054,16 +1062,28 @@ class Scritto extends ServerSafeHTMLElement {
     const dir = isOut ? -1 : 1
     const transform = `translateY(${dir * trend * CONFIG.y}em) scale(${CONFIG.scale}) rotateZ(${CONFIG.rotate}deg)`
     const filter = `blur(${CONFIG.blur}em)`
+    // Caught mid-arrival it leaves from how it looks now: on top of its arrival it would fade up first.
+    let from: { opacity: string; transform: string; filter: string } | null = null
+    if (isOut && el.textContent !== SPACE) {
+      const running = el.getAnimations()
+      if (running.length) {
+        const cs = getComputedStyle(el)
+        from = { opacity: cs.opacity, transform: cs.transform, filter: cs.filter }
+        for (const a of running) a.cancel()
+      }
+    }
     // A space runs a no-op animation so it holds its slot on the glyphs' clock.
     const anim = onClock(
       el.animate(
         el.textContent === SPACE
           ? { opacity: 1 }
-          : {
-              opacity: isOut ? 0 : [0, 1],
-              transform: isOut ? transform : [transform, ''],
-              filter: isOut ? filter : [filter, ''],
-            },
+          : from
+            ? { opacity: [from.opacity, '0'], transform: [from.transform, transform], filter: [from.filter, filter] }
+            : {
+                opacity: isOut ? 0 : [0, 1],
+                transform: isOut ? transform : [transform, ''],
+                filter: isOut ? filter : [filter, ''],
+              },
         { ...this.transition, fill: 'both', delay },
       ),
     )

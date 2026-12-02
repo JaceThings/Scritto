@@ -169,6 +169,8 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   private _pending = new Set<FlowHost>()
   private _relayed = new Set<FlowHost>()
   private _duration = 0
+  // Copies already on their way out through a portal finish leaving whatever comes next.
+  private _leaving = new Set<Element>()
   private _fromShown = new Map<HTMLElement, number>()
   private _fromCut = new Map<HTMLElement, { lo: number; hi: number }>()
   private _inFlight = new Map<HTMLElement, { out: HTMLElement; into: HTMLElement }>()
@@ -335,6 +337,12 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     if (Number.isFinite(lo) && Number.isFinite(hi)) this._fromCut.set(el, { lo, hi })
   }
 
+  // Shown whole, a ghost still crossing its portal would bring back what the portal hid.
+  private _crossing(el: HTMLElement, box: Box) {
+    const cut = this._fromCut.get(el)
+    return !!cut && (box.left < cut.lo - 0.5 || box.left + box.width > cut.hi + 0.5)
+  }
+
   private _paintedGhost(el: HTMLElement) {
     const flight = this._inFlight.get(el)
     if (!flight || el.style.visibility !== 'hidden') return null
@@ -413,7 +421,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     this._settleTimer = undefined
     for (const anim of this._anims) anim.cancel()
     this._anims.length = 0
-    this._clip.replaceChildren()
+    for (const child of [...this._clip.children]) if (!this._leaving.has(child)) child.remove()
     for (const host of this._hosts) this._clearHost(host)
   }
 
@@ -508,7 +516,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     const to = this._toBox.get(host)
     if (!from || !to) return
     // A host that changed line does not fly there: it is handed off like a word.
-    if (Math.abs(from.top - to.top) >= Math.min(from.height, to.height) * 0.5) {
+    if (Math.abs(from.top - to.top) >= Math.min(from.height, to.height) * 0.5 || this._crossing(host, from)) {
       const seen = this._fromInk.get(host)
       const at = this._toAt.get(host)
       const ink = host._snapshot?.()
@@ -645,6 +653,24 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     return ghost
   }
 
+  // A run changing line together travels as one, or its copies drift into each other.
+  private _runBounds(el: HTMLElement, items: Item[], read: 'a' | 'b') {
+    const i = items.findIndex((item) => item.el === el)
+    if (i < 0) return null
+    const at = items[i][read]
+    let lo = i
+    let hi = i
+    while (lo > 0 && items[lo - 1].moved && sameLine(items[lo - 1][read], at)) lo--
+    while (hi < items.length - 1 && items[hi + 1].moved && sameLine(items[hi + 1][read], at)) hi++
+    let left = Infinity
+    let right = -Infinity
+    for (let k = lo; k <= hi; k++) {
+      left = Math.min(left, items[k][read].left)
+      right = Math.max(right, items[k][read].left + items[k][read].width)
+    }
+    return { lo: left, hi: right }
+  }
+
   private _lineEdges(items: Item[], box: Box, read: 'a' | 'b') {
     let lo = Infinity
     let hi = -Infinity
@@ -708,34 +734,75 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     this._touched.push(el)
 
     const gutterPx = this._gutterPx()
+    const shown = this._fromShown.get(el) ?? 1
+    const done = (node: HTMLElement) => () => {
+      node.remove()
+      el.style.visibility = ''
+      this._inFlight.delete(el)
+    }
+    // Still crossing its line's edge when the change came: it slides on as one copy, never two on a line.
+    if (sameLine(a, b)) {
+      const inPortal = this._portal(items, b, gutterPx, play)
+      const into = this._pin(entering, b, gutterPx, inPortal ?? this._clip)
+      this._inFlight.set(el, { out: into, into })
+      play(
+        into,
+        [
+          { opacity: shown, transform: `translateX(${a.left - b.left}px)` },
+          { opacity: 1, transform: 'none' },
+        ],
+        done(inPortal ?? into),
+      )
+      return
+    }
+    // In a portal a copy keeps its ink and travels until its far glyph, overhang and all, is past the edge's fade: the mask hides it, not a dissolve.
+    const fade = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+    const outEnd = this._lineEdges(items, a, 'b') ?? this._lineEdges(items, a, 'a')
     const outPortal = this._portal(items, a, gutterPx, play)
     const out = this._pin(leaving, a, gutterPx, outPortal ?? this._clip)
-    play(
-      out,
-      [
-        { opacity: this._fromShown.get(el) ?? 1, transform: 'none', offset: 0 },
-        { opacity: 0, offset: 0.5 },
-        { opacity: 0, transform: `translateX(${leaveX}px)`, offset: 1 },
-      ],
-      () => (outPortal ?? out).remove(),
-    )
+    if (outPortal && outEnd && leaveX !== 0) {
+      const run = this._runBounds(el, items, 'a') ?? { lo: a.left, hi: a.left + a.width }
+      const travel =
+        leaveX > 0 ? Math.max(leaveX, outEnd.hi + 2 * fade - run.lo) : Math.min(leaveX, outEnd.lo - 2 * fade - run.hi)
+      const anim = play(out, [{ opacity: shown, transform: 'none' }, { opacity: shown, transform: `translateX(${travel}px)` }])
+      const own = new Set<Animation>([anim, ...outPortal.getAnimations()])
+      this._anims = this._anims.filter((x) => !own.has(x))
+      this._leaving.add(outPortal)
+      anim.onfinish = () => {
+        outPortal.remove()
+        this._leaving.delete(outPortal)
+      }
+    } else {
+      play(
+        out,
+        [
+          { opacity: shown, transform: 'none', offset: 0 },
+          { opacity: 0, offset: 0.5 },
+          { opacity: 0, transform: `translateX(${leaveX}px)`, offset: 1 },
+        ],
+        () => (outPortal ?? out).remove(),
+      )
+    }
+    const inStart = this._lineEdges(items, b, 'a') ?? this._lineEdges(items, b, 'b')
     const inPortal = this._portal(items, b, gutterPx, play)
     const into = this._pin(entering, b, gutterPx, inPortal ?? this._clip)
     this._inFlight.set(el, { out, into })
-    play(
-      into,
-      [
-        { opacity: 0, transform: `translateX(${enterX}px)`, offset: 0 },
-        { opacity: 0, offset: 0.45 },
-        { opacity: 1, transform: 'none', offset: 1 },
-      ],
-      () => {
-        const node = inPortal ?? into
-        node.remove()
-        el.style.visibility = ''
-        this._inFlight.delete(el)
-      },
-    )
+    if (inPortal && inStart && enterX !== 0) {
+      const run = this._runBounds(el, items, 'b') ?? { lo: b.left, hi: b.left + b.width }
+      const from =
+        enterX < 0 ? Math.min(enterX, inStart.lo - 2 * fade - run.hi) : Math.max(enterX, inStart.hi + 2 * fade - run.lo)
+      play(into, [{ transform: `translateX(${from}px)` }, { transform: 'none' }], done(inPortal))
+    } else {
+      play(
+        into,
+        [
+          { opacity: 0, transform: `translateX(${enterX}px)`, offset: 0 },
+          { opacity: 0, offset: 0.45 },
+          { opacity: 1, transform: 'none', offset: 1 },
+        ],
+        done(inPortal ?? into),
+      )
+    }
   }
 
   private _playWords(play: Play, travel: Lines) {
@@ -747,7 +814,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
       const b = last[i]
       if (!word || !a || !b) continue
 
-      if (!wrapped[i]) {
+      if (!wrapped[i] && !this._crossing(word, a)) {
         const dx = a.left - b.left
         const shown = this._fromShown.get(word)
         if (shown !== undefined && shown < 0.99) play(word, [{ opacity: shown }, { opacity: 1 }])
