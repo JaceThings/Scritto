@@ -1,4 +1,4 @@
-import { BROWSER, ServerSafeHTMLElement, onClock, shrinkEase, visibleClip } from './helpers'
+import { BROWSER, ServerSafeHTMLElement, onClock, visibleClip } from './helpers'
 import { FLOW_FADE_VAR, FLOW_SLACK_VAR, GHOST_TYPE, SHRINK_EASING, WIDTH_ANIM, edgeFadePx, edgeSlackPx } from './const'
 import type { Transition } from './types'
 
@@ -11,7 +11,7 @@ export type ScrittoChangeDetail = { phase: 'before' | 'commit' | 'after'; animat
 
 type FlowHost = HTMLElement & {
   transition: Transition
-  _exitTailMs?: () => number
+  _tailMs?: () => number
   _exitEndPx?: () => number
   _exitsWrapped?: () => boolean
   _clearBand?: () => void
@@ -19,7 +19,8 @@ type FlowHost = HTMLElement & {
   _snapshot?: () => Node[]
   _ghostOf?: (ink: Node[]) => HTMLElement
   _lineStart?: () => HTMLElement | null
-  _inkTrack?: () => { travel: number[]; total: number } | null
+  _paceEnters?: (duration: number, fromW: number, toW: number) => void
+  _fadeFrom?: (opacity: number, duration: number) => void
   _retime?: (easing: string, duration: number) => void
   _inkReach?: () => number
   _exitsFresh?: () => boolean
@@ -81,7 +82,6 @@ const STILL_PX = 0.01
 const GAP = 6
 
 /** Samples of the pace a flow takes when a widening host's ink sets it. */
-const PACE_STEPS = 32
 
 /** So the teardown backstop lands after the last frame, not on it. */
 const SETTLE_SLACK = 50
@@ -189,6 +189,11 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   private _pending = new Set<FlowHost>()
   /** Values pending only because one beside them changed. */
   private _relayed = new Set<FlowHost>()
+  private _duration = 0
+  /** How opaque the ghost of each relayed element was where the change caught it. */
+  private _fromShown = new Map<HTMLElement, number>()
+  /** How much of each relayed element's ghost its portal still showed. */
+  private _fromCut = new Map<HTMLElement, { lo: number; hi: number }>()
   /** The two copies a relay is carrying for each element, while they fly. */
   private _inFlight = new Map<HTMLElement, { out: HTMLElement; into: HTMLElement }>()
   private _last: Box[] = []
@@ -312,7 +317,16 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     const [lo, hi] = this._visibleRange()
     this._lo = lo
     this._hi = hi
+    this._fromShown.clear()
+    this._fromCut.clear()
     this._first = this._measureSlice(lo, hi)
+    for (let i = 0; i < this._first.length; i++) {
+      const word = this._wordEls[lo + i]
+      const ghost = word && this._paintedGhost(word)
+      if (!ghost) continue
+      this._first[i] = this._boxOf(ghost)
+      this._noteGhost(word, ghost)
+    }
     this._fromPad = this._padOf()
     this._fromBox.clear()
     this._fromInk.clear()
@@ -321,14 +335,14 @@ class ScrittoFlow extends ServerSafeHTMLElement {
       // A host still being relayed is hidden behind its ghosts, and what was
       // painted is whichever of them showed: its own box sits a fraction off.
       const ghost = this._paintedGhost(host)
+      if (ghost) this._noteGhost(host, ghost)
       const box = this._boxOf(ghost ?? host)
       // A box still pinned from a roll in flight carries the band's slack past
       // its ink, and counting it again would throw the band that far out.
       const slack = ghost ? 0 : parseFloat(host.style.getPropertyValue(FLOW_SLACK_VAR)) || 0
       if (slack) {
-        // A box still widening lags the ink arriving in it, and that ink is
-        // what was painted.
-        const width = Math.max(box.width - slack, host._inkReach?.() ?? 0)
+        // Arriving glyphs wait for the box, so the box is what was laid out.
+        const width = box.width - slack
         if (this._rtl) box.left += box.width - width
         box.width = width
       }
@@ -342,6 +356,18 @@ class ScrittoFlow extends ServerSafeHTMLElement {
       const ink = host._snapshot?.()
       if (ink) this._fromInk.set(host, { ink, at: ghost ? this._boxOf(ghost) : this._lineBoxOf(host) })
     }
+  }
+
+  /** What a reader saw of an element in relay: how opaque its ghost was, and how much its portal showed. */
+  private _noteGhost(el: HTMLElement, ghost: HTMLElement) {
+    this._fromShown.set(el, parseFloat(getComputedStyle(ghost).opacity) || 0)
+    const portal = ghost.parentElement
+    if (!portal?.hasAttribute('data-wrap-portal')) return
+    const css = getComputedStyle(portal)
+    const gutterPx = this._gutterPx()
+    const lo = parseFloat(css.getPropertyValue(PORTAL_START)) - gutterPx
+    const hi = parseFloat(css.getPropertyValue(PORTAL_END)) - gutterPx
+    if (Number.isFinite(lo) && Number.isFinite(hi)) this._fromCut.set(el, { lo, hi })
   }
 
   /** The copy of an element in relay that a reader sees: the more opaque of the two. */
@@ -460,13 +486,16 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     const gen = this._gen
     const hosts = [...this._pending]
     this._pending.clear()
-    // A roll fades a staggered tail past its own duration, so this has to outlast it.
+    // A roll staggers its glyphs past its own duration, leaving or arriving, so
+    // this outlasts both: a change and its reverse then take the same time.
     let duration = 0
     for (const host of hosts) {
-      duration = Math.max(duration, host.transition.duration + (host._exitTailMs?.() ?? 0))
+      duration = Math.max(duration, host.transition.duration + (host._tailMs?.() ?? 0))
     }
-    // The edge's ease, not the roll's spring, which would outrun the shrink.
-    const easing = this._paceOf(hosts, duration)
+    this._duration = duration
+    // The edge's ease, not the roll's spring, which would outrun the shrink, and
+    // the same one both ways: a line opens exactly as fast as it closes.
+    const easing = SHRINK_EASING
     // Duration too: a host's runs counter the slide this flow gives it, and two
     // tracks of one ease over different lengths drift apart mid-roll.
     for (const host of hosts) host._retime?.(easing, duration)
@@ -485,39 +514,17 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     this._settleTimer = setTimeout(this._settle, duration + SETTLE_SLACK, gen)
   }
 
-  /**
-   * Everything here moves between two layouts on one shared pace, which is what
-   * keeps it all in step. A host widening around arriving ink needs the box to
-   * have room before that ink reads, so the pace is never behind any such host.
-   */
-  private _paceOf(hosts: FlowHost[], duration: number) {
-    const tracks = hosts.map((host) => host._inkTrack?.()).filter((track) => !!track)
-    if (!tracks.length || duration <= 0) return SHRINK_EASING
-    const at = (track: { travel: number[]; total: number }, ms: number) => {
-      const x = (ms / track.total) * (track.travel.length - 1)
-      if (x >= track.travel.length - 1) return 1
-      const i = Math.floor(x)
-      return track.travel[i] + (track.travel[i + 1] - track.travel[i]) * (x - i)
-    }
-    const points: number[] = []
-    for (let k = 0; k <= PACE_STEPS; k++) {
-      const u = k / PACE_STEPS
-      let p = shrinkEase(u)
-      for (const track of tracks) p = Math.max(p, at(track, u * duration))
-      points.push(Math.round(Math.min(p, 1) * 1e4) / 1e4)
-    }
-    points[0] = 0
-    points[PACE_STEPS] = 1
-    return `linear(${points.join(', ')})`
-  }
-
   private _playHosts(hosts: FlowHost[], play: Play, travel: Lines) {
     let clipped = false
     for (const host of hosts) {
+      const fromW = this._fromBox.get(host)?.width ?? 0
+      const toW = this._toBox.get(host)?.width ?? 0
+      const single = host.getClientRects().length < 2
       if (this._armBand(host)) clipped = true
       this._slideHost(host, play, travel)
       this._pinWidth(host, play)
       this._openBand(host, play)
+      host._paceEnters?.(this._duration, single ? fromW : toW, toW)
     }
     return clipped
   }
@@ -566,6 +573,8 @@ class ScrittoFlow extends ServerSafeHTMLElement {
       this._handOff(host, host._ghostOf(seen.ink), seen.at, host._ghostOf(ink), at, play, travel)
       return
     }
+    const shown = this._fromShown.get(host)
+    if (shown !== undefined && shown < 0.99) host._fadeFrom?.(shown, this._duration)
     const shift = this._rtl ? from.left + from.width - (to.left + to.width) : from.left - to.left
     if (Math.abs(shift) < STILL_PX) return
     host.style.transform = `translateX(${shift}px)`
@@ -722,8 +731,10 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     for (const item of items) {
       const x = item[read]
       if (!sameLine(x, box)) continue
-      lo = Math.min(lo, x.left)
-      hi = Math.max(hi, x.left + x.width)
+      // A ghost half through its portal was painted only as far as the portal.
+      const cut = read === 'a' ? this._fromCut.get(item.el) : undefined
+      lo = Math.min(lo, cut ? Math.max(x.left, cut.lo) : x.left)
+      hi = Math.max(hi, cut ? Math.min(x.left + x.width, cut.hi) : x.left + x.width)
     }
     return lo <= hi ? { lo, hi } : null
   }
@@ -799,7 +810,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     play(
       out,
       [
-        { opacity: 1, transform: 'none', offset: 0 },
+        { opacity: this._fromShown.get(el) ?? 1, transform: 'none', offset: 0 },
         { opacity: 0, offset: 0.5 },
         { opacity: 0, transform: `translateX(${leaveX}px)`, offset: 1 },
       ],
@@ -839,6 +850,8 @@ class ScrittoFlow extends ServerSafeHTMLElement {
 
       if (!wrapped[i]) {
         const dx = a.left - b.left
+        const shown = this._fromShown.get(word)
+        if (shown !== undefined && shown < 0.99) play(word, [{ opacity: shown }, { opacity: 1 }])
         if (Math.abs(dx) < STILL_PX) continue
         word.style.transform = `translateX(${dx}px)`
         this._touched.push(word)

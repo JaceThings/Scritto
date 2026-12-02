@@ -13,6 +13,7 @@ import {
   reconcileWords,
   clearAnimStyle,
   crossingFraction,
+  easeAt,
   shrinkEase,
   clockNow,
   resetAnim,
@@ -213,7 +214,13 @@ class Scritto extends ServerSafeHTMLElement {
   private _inkSpans: { end: number; from: number; ramp: number; until: number }[] = []
   private _widthTravel: number[] | null = null
   private _widthLead = 0
-  private _flowTrack: { travel: number[]; total: number; flush: number } | null = null
+  /** This flush's arriving glyphs: where each one's ink ends, and the roll that shows it. */
+  private _arriving: {
+    flush: number
+    tail: number
+    ink: { start: number; end: number; delay: number; anim: Animation }[]
+    runs: { edge: number; back: number; before: boolean }[]
+  } | null = null
   private _bandHold: { group: HTMLElement; at: number; fade: number }[] = []
   private _runWipes: Animation[] = []
   private _blockified = false
@@ -413,20 +420,58 @@ class Scritto extends ServerSafeHTMLElement {
     )
     this._flipRun(this._prefix, prefixDx, total)
     this._flipRun(this._suffix, suffixDx, total)
-    this._armEnters(plan.enters, plan.trend, enterDelays)
+    const rolls = this._armEnters(plan.enters, plan.trend, enterDelays)
     if (!inFlow && this.getClientRects().length < 2) this._transitionWidth(reached ?? plan.fromW, toW, edge)
-    this._flowTrack = null
-    if (inFlow && toW > plan.fromW + 0.5) {
-      const envelope = this._inkEnvelope(plan.fromW, toW, total)
-      if (envelope) {
-        const travel = envelope.map((w) => (w - plan.fromW) / (toW - plan.fromW))
-        this._flowTrack = { travel, total, flush: flushes }
+    const ink: { start: number; end: number; delay: number; anim: Animation }[] = []
+    for (let i = 0; i < enterGlyphs.length; i++) {
+      const anim = rolls[i]
+      if (!anim) continue
+      const g = enterGlyphs[i]
+      ink.push({ start: g.offset, end: Math.min(g.offset + g.width + blurPad, toW), delay: enterDelays[i], anim })
+    }
+    // A kept run sliding home crosses the arriving glyphs in its way, so those
+    // wait for it as they wait for the box: reading-order offsets, as the ink's.
+    const along = this._isRTL ? -1 : 1
+    const runs: { edge: number; back: number; before: boolean }[] = []
+    if (suffixAnchor && suffixDx * along < -0.5) {
+      runs.push({ edge: Math.abs(startOf(suffixAnchor, this._isRTL) - edge), back: -suffixDx * along, before: true })
+    }
+    if (prefixAnchor && prefixDx * along > 0.5) {
+      const end = Math.abs(startOf(newPrefix, !this._isRTL) - edge)
+      runs.push({ edge: end, back: prefixDx * along, before: false })
+    }
+    this._arriving = { flush: flushes, tail: enterDelays.reduce((t, d) => Math.max(t, d), 0), ink, runs }
+  }
+
+  /**
+   * A flow opens the box on the same ease and time it closes it on, so an
+   * arriving glyph waits until the box has reached its ink: shown sooner, it
+   * would land on the next word while the line is still making room.
+   */
+  _paceEnters(duration: number, fromW: number, toW: number) {
+    const arriving = this._arriving
+    if (arriving?.flush !== flushes) return
+    const showsAt = crossingFraction(this.transition.easing, 0.15) * this.transition.duration
+    const grows = toW - fromW >= 0.5
+    for (const { start, end, delay, anim } of arriving.ink) {
+      // How far through the pace the way has to be clear: the box past the ink's end.
+      let need = grows ? Math.min((end - fromW) / (toW - fromW), 1 - 0.5 / (toW - fromW)) : 0
+      for (const run of arriving.runs) {
+        const gap = run.before ? run.edge - end : start - run.edge
+        if (gap < -0.5) continue
+        need = Math.max(need, Math.min(1 - gap / run.back, 1 - 0.5 / run.back))
       }
+      if (need <= 0) continue
+      const wait = easeAt(shrinkEase, need) * duration - showsAt
+      if (wait > delay) anim.effect?.updateTiming({ delay: wait })
     }
   }
 
-  _inkTrack() {
-    return this._flowTrack?.flush === flushes ? this._flowTrack : null
+  /** Shown again after its relay, from as far as the ghost had faded in. */
+  _fadeFrom(opacity: number, duration: number) {
+    for (const section of this._sections) {
+      onClock(section.animate({ opacity: [opacity, 1] }, { duration, easing: SHRINK_EASING }))
+    }
   }
 
   _retime(easing: string, duration: number) {
@@ -878,8 +923,10 @@ class Scritto extends ServerSafeHTMLElement {
     this._chars = chars
   }
 
-  _exitTailMs() {
-    return this._exitFlush === flushes ? this._exitTail : 0
+  /** How far past `transition.duration` this update's glyphs roll, leaving or arriving. */
+  _tailMs() {
+    if (this._exitFlush !== flushes) return 0
+    return Math.max(this._exitTail, this._arriving?.flush === flushes ? this._arriving.tail : 0)
   }
 
   _finalReach() {
@@ -973,11 +1020,16 @@ class Scritto extends ServerSafeHTMLElement {
   }
 
   private _armEnters(enters: HTMLElement[], trend: number, delays: number[]) {
+    const rolls: (Animation | null)[] = []
     for (let i = 0; i < enters.length; i++) {
-      if (enters[i].textContent === SPACE) continue
+      if (enters[i].textContent === SPACE) {
+        rolls.push(null)
+        continue
+      }
       enters[i].style.opacity = ''
-      this._animateChar(enters[i], false, trend, delays[i])
+      rolls.push(this._animateChar(enters[i], false, trend, delays[i]))
     }
+    return rolls
   }
 
   private _cancelTracked() {
@@ -1026,7 +1078,7 @@ class Scritto extends ServerSafeHTMLElement {
     )
     if (!onFinish) {
       anim.onfinish = finishIdentityAnim
-      return
+      return anim
     }
 
     let done = false
@@ -1037,6 +1089,7 @@ class Scritto extends ServerSafeHTMLElement {
     }
     anim.onfinish = finish
     anim.oncancel = finish
+    return anim
   }
 }
 
