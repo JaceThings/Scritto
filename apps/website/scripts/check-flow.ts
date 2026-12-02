@@ -24,7 +24,18 @@ type Report = { violations: Violation[]; notes: string[] }
 
 const install = () => {
   type Grid = { base: number; lineH: number; lines: number }
-  type Ghost = { top: number; left: number; pinTop: number; pinLeft: number; from: number; to: number }
+  type Ghost = {
+    top: number
+    left: number
+    pinTop: number
+    pinLeft: number
+    from: number
+    to: number
+    portal: boolean
+    opacity: number
+    slideFrom: number
+    slideTo: number
+  }
   type Shot = {
     words: number
     hidden: { top: number; left: number }[]
@@ -72,6 +83,18 @@ const install = () => {
       if (frames.length > 1) return [Number(frames[0].opacity), Number(frames[frames.length - 1].opacity)]
     }
     return [NaN, NaN]
+  }
+
+  // A relay's travel: where its slide starts and ends, so entering and leaving read by direction, not by fade.
+  const slideRange = (el: HTMLElement) => {
+    const x = (t: unknown) => (typeof t === 'string' && t !== 'none' ? new DOMMatrix(t).m41 : 0)
+    for (const anim of el.getAnimations()) {
+      const effect = anim.effect
+      if (!(effect instanceof KeyframeEffect)) continue
+      const frames = effect.getKeyframes().filter((frame) => frame.transform != null)
+      if (frames.length > 1) return [x(frames[0].transform), x(frames[frames.length - 1].transform)]
+    }
+    return [0, 0]
   }
 
   const gridOf = (flow: HTMLElement): Grid | null => {
@@ -144,6 +167,7 @@ const install = () => {
       ghosts: ghostsIn(flow).map((ghost) => {
         const rect = ghost.getBoundingClientRect()
         const [from, to] = opacityRange(ghost)
+        const [slideFrom, slideTo] = slideRange(ghost)
         return {
           top: rect.top - box.top,
           left: rect.left - box.left,
@@ -151,6 +175,10 @@ const install = () => {
           pinLeft: parseFloat(ghost.style.left) || 0,
           from,
           to,
+          portal: !!ghost.closest('[data-wrap-portal]'),
+          opacity: parseFloat(getComputedStyle(ghost).opacity),
+          slideFrom,
+          slideTo,
         }
       }),
       anims: animsOf(flow).length,
@@ -613,18 +641,42 @@ const checkTransition = async (
       break
     }
 
-    if (shot.ghosts.length !== shot.hidden.length * 2) {
+    // In a portal the mask hides a relay as it crosses its line's edge, so it keeps its ink and travels instead of fading.
+    const relays = shot.ghosts.filter((ghost) => ghost.portal)
+    const faint = relays.find((ghost) => ghost.opacity < 0.9)
+    const still = relays.find((ghost) => Math.abs(ghost.slideFrom - ghost.slideTo) < 0.5)
+    if (faint || still) {
+      out.violations.push({
+        flow: label,
+        rule: 'portal-relay',
+        detail: faint
+          ? `frame ${sampleIndex}: a ghost in a portal shows at opacity ${round(faint.opacity)}; the portal hides it, it must not fade`
+          : `frame ${sampleIndex}: a ghost in a portal never slides (${round(still!.slideFrom)}px → ${round(still!.slideTo)}px); it must cross its line's edge`,
+      })
+      break
+    }
+    const rising = shot.ghosts.filter((ghost) =>
+      ghost.portal ? Math.abs(ghost.slideTo) < 0.5 && Math.abs(ghost.slideFrom) >= 0.5 : ghost.to > ghost.from,
+    )
+    const falling = shot.ghosts.filter((ghost) =>
+      ghost.portal ? Math.abs(ghost.slideFrom) < 0.5 && Math.abs(ghost.slideTo) >= 0.5 : ghost.to < ghost.from,
+    )
+
+    // A relay already leaving through its portal finishes its exit across a retarget, and one caught mid-crossing
+    // slides on as a single copy, so with portals only the entering side pairs one to one with hidden words.
+    const paired = relays.length
+      ? rising.length === shot.hidden.length && rising.length + falling.length === shot.ghosts.length
+      : shot.ghosts.length === shot.hidden.length * 2
+    if (!paired) {
       out.violations.push({
         flow: label,
         rule: 'ghost-pairs',
-        detail: `frame ${sampleIndex}: ${shot.hidden.length} hidden word(s) but ${shot.ghosts.length} ghost(s); each word that changes line needs exactly one leaving and one entering ghost`,
+        detail: `frame ${sampleIndex}: ${shot.hidden.length} hidden word(s) but ${shot.ghosts.length} ghost(s), ${rising.length} entering and ${falling.length} leaving; each word that changes line needs exactly one entering ghost and every other ghost must be leaving`,
       })
       break
     }
 
-    const rising = shot.ghosts.filter((ghost) => ghost.to > ghost.from)
-    const falling = shot.ghosts.filter((ghost) => ghost.to < ghost.from)
-    if (rising.length !== shot.hidden.length || falling.length !== shot.hidden.length) {
+    if (!relays.length && (rising.length !== shot.hidden.length || falling.length !== shot.hidden.length)) {
       out.violations.push({
         flow: label,
         rule: 'ghost-fade',
