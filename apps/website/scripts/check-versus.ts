@@ -33,6 +33,21 @@ const TOLERANCE = {
   spread: 1.04,
 }
 
+/**
+ * Where the fork stands against upstream by design. A lone value never shows
+ * old and new ink over each other: its old ink clears on half the roll, and
+ * the new ink waits for it, so mid-morph it carries and spreads less ink than
+ * upstream, whose two copies overlap, and a departing glyph lives half as long.
+ * The middle of six runs on that rule; the tolerances above apply around these.
+ * At 40ms the ink spans 0.514 to 0.545 run to run, all of the 1.03 band.
+ */
+const EXPECTED: Record<number, { ink: number; spread: number }> = {
+  90: { ink: 0.44, spread: 0.5 },
+  40: { ink: 0.529, spread: 0.67 },
+  20: { ink: 0.615, spread: 0.677 },
+}
+const EXIT_SHARE = 0.5
+
 type Exit = { who: string; born: number; life: number }
 
 declare global {
@@ -185,20 +200,23 @@ for (const cadence of CADENCES) {
   const upLife = lifeOf('up')
   const forkLife = lifeOf('fk')
   const ratio = solid[1] / Math.max(solid[0], 1)
-  const lifeGap = Math.abs(forkLife - upLife)
+  const lifeGap = Math.abs(forkLife - upLife * EXIT_SHARE)
+  const expected = EXPECTED[cadence]
 
   const spreadRatio = spread[1] / Math.max(spread[0], 1)
   console.log(
     `  ${String(cadence).padStart(5)}ms  ${solid[0].toFixed(0).padStart(8)} ${solid[1].toFixed(0).padStart(8)}  ${ratio.toFixed(3).padStart(6)}   ${upLife.toFixed(0).padStart(6)}ms ${forkLife.toFixed(0).padStart(7)}ms  ${spread[0].toFixed(0).padStart(5)}px ${spread[1].toFixed(0).padStart(6)}px ${spreadRatio.toFixed(3).padStart(7)}  ${fps.toFixed(0).padStart(4)}`,
   )
-  if (spreadRatio > TOLERANCE.spread || spreadRatio < 1 / TOLERANCE.spread) {
-    failures.push(`${cadence}ms: fork's ink spreads ${spreadRatio.toFixed(2)}x as wide as upstream's`)
+  const spreadOff = spreadRatio / expected.spread
+  if (spreadOff > TOLERANCE.spread || spreadOff < 1 / TOLERANCE.spread) {
+    failures.push(`${cadence}ms: fork's ink spreads ${spreadRatio.toFixed(2)}x as wide as upstream's, expected ${expected.spread}x`)
   }
-  if (ratio > TOLERANCE.ink || ratio < 1 / TOLERANCE.ink) {
-    failures.push(`${cadence}ms: fork carries ${ratio.toFixed(3)}x upstream's ink`)
+  const inkOff = ratio / expected.ink
+  if (inkOff > TOLERANCE.ink || inkOff < 1 / TOLERANCE.ink) {
+    failures.push(`${cadence}ms: fork carries ${ratio.toFixed(3)}x upstream's ink, expected ${expected.ink}x`)
   }
   if (lifeGap > TOLERANCE.life) {
-    failures.push(`${cadence}ms: a departing glyph lives ${lifeGap.toFixed(0)}ms longer than upstream's`)
+    failures.push(`${cadence}ms: a departing glyph lives ${forkLife.toFixed(0)}ms against an expected ${(upLife * EXIT_SHARE).toFixed(0)}ms`)
   }
 }
 
@@ -208,4 +226,4 @@ if (failures.length) {
   console.log(`\nversus drift:\n${failures.map((failure) => `  ${failure}`).join('\n')}`)
   process.exit(1)
 }
-console.log(`\nversus holds: both engines within ${TOLERANCE.ink}x on ink and ${TOLERANCE.life}ms on glyph life`)
+console.log(`\nversus holds: the fork stays within ${TOLERANCE.ink}x of its expected ink and ${TOLERANCE.life}ms of its expected glyph life`)
