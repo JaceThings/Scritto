@@ -21,7 +21,7 @@ export const BOUNCE_TRANSITION: Transition = {
     'linear(0,0.0843,0.2682,0.4765,0.6659,0.8165,0.9238,0.9918,1.0289,1.044,1.0453,1.039,1.0298,1.0204,1.0123,1.0062,1.0021,1)',
 }
 
-export const SHRINK_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'
+export const SHRINK_EASING = 'cubic-bezier(0.65, 0, 0.35, 1)'
 export const WIDTH_ANIM = 'scritto-width'
 
 const EDGE_FADE_EM = 0.3

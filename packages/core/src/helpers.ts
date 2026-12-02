@@ -297,7 +297,7 @@ export const crossingFraction = (easing: string, target: number) => {
 }
 
 // Must match SHRINK_EASING.
-export const shrinkEase = cubicBezierEase(0.22, 1, 0.36, 1)
+export const shrinkEase = cubicBezierEase(0.65, 0, 0.35, 1)
 
 export const easeAt = (ease: (t: number) => number, progress: number) => {
   let lo = 0
