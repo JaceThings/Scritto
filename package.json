@@ -24,8 +24,8 @@
   "devDependencies": {
     "@changesets/cli": "^2.31.1",
     "@types/bun": "latest",
-    "playwright": "^1.62.1",
-    "railway": "^3.11.0",
+    "playwright": "^1.65.2",
+    "railway": "^3.20.3",
     "typescript": "^5.9.3"
   }
 }
