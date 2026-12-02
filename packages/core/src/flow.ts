@@ -185,6 +185,10 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   private _touched: HTMLElement[] = []
   private _settleTimer: ReturnType<typeof setTimeout> | undefined
   private _portals = false
+  private _fromH = 0
+  private _toH = 0
+  // The natural height an ease is heading for: the box is shorter than its lines until it lands.
+  private _heightTo = 0
 
   constructor() {
     super()
@@ -258,7 +262,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     const flow = this.getBoundingClientRect()
     const clip = visibleClip(this)
     const visibleTop = Math.max(flow.top, clip.top)
-    const visibleBottom = Math.min(flow.bottom, clip.bottom)
+    const visibleBottom = Math.min(Math.max(flow.bottom, flow.top + this._heightTo), clip.bottom)
     if (visibleBottom <= visibleTop) return [0, 0] as const
     const lo = lowerBound(words, visibleTop - flow.top)
     const hi = lowerBound(words, visibleBottom - flow.top)
@@ -290,6 +294,8 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     const [lo, hi] = this._visibleRange()
     this._lo = lo
     this._hi = hi
+    // As rendered, so an ease still under way picks up where it stands.
+    this._fromH = this.getBoundingClientRect().height
     this._fromShown.clear()
     this._fromCut.clear()
     this._first = this._measureSlice(lo, hi)
@@ -355,6 +361,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   _measureLast() {
     if (!this._pending.size) return false
     this._last = this._measureSlice(this._lo, this._hi)
+    this._toH = this.getBoundingClientRect().height
     this._toPad = this._padOf()
     this._toBox.clear()
     this._toAt.clear()
@@ -383,6 +390,8 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   private _fitClip() {
     // Portals already hold each ghost to its line; a band over them squares their ramps.
     this._clip.style.maskImage = this._portals ? 'none' : CLIP_MASK
+    this._clip.style.bottom = ''
+    this._clip.style.height = ''
     const left = Math.min(this._fromPad.left, this._toPad.left)
     const right = Math.min(this._fromPad.right, this._toPad.right)
     this._clip.style.left = left ? `calc(${left}px - ${GUTTER})` : `-${GUTTER}`
@@ -418,6 +427,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
 
   private _drop() {
     this._inFlight.clear()
+    this._heightTo = 0
     // At rest the clip keeps its band: portals only stand in for it while they run.
     this._clip.style.maskImage = CLIP_MASK
     clearTimeout(this._settleTimer)
@@ -464,11 +474,32 @@ class ScrittoFlow extends ServerSafeHTMLElement {
 
     this._portals = PORTAL_READY
     this._fitClip()
+    this._easeHeight(play)
     const travel = this._lineTravel(hosts)
     const clipped = this._playHosts(hosts, play, travel)
     this._playWords(play, travel)
     if (!this._anims.length && !clipped) return
     this._settleTimer = setTimeout(this._settle, duration + SETTLE_SLACK, gen)
+  }
+
+  /** A line gained or lost moves what follows the flow, so its own box eases there with the words. */
+  private _easeHeight(play: Play) {
+    const { _fromH: from, _toH: to } = this
+    if (Math.abs(to - from) < STILL_PX) return
+    const css = getComputedStyle(this)
+    // Whatever of the border box `height` leaves out under the author's box-sizing.
+    const rest = to - (parseFloat(css.height) || 0)
+    const borders = (parseFloat(css.borderTopWidth) || 0) + (parseFloat(css.borderBottomWidth) || 0)
+    // The clip spans the taller box, so a ghost on the line coming or going is never cut off.
+    this._clip.style.bottom = 'auto'
+    this._clip.style.height = `${Math.max(from, to) - borders}px`
+    this._heightTo = to
+    const anim = play(this, [{ height: `${from - rest}px` }, { height: `${to - rest}px` }], () => {
+      anim.cancel()
+      this._heightTo = 0
+      this._clip.style.bottom = ''
+      this._clip.style.height = ''
+    })
   }
 
   private _playHosts(hosts: FlowHost[], play: Play, travel: Lines) {
