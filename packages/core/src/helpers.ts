@@ -299,7 +299,6 @@ export const crossingFraction = (easing: string, target: number) => {
 // Must match SHRINK_EASING.
 export const shrinkEase = cubicBezierEase(0.22, 1, 0.36, 1)
 
-/** The time fraction at which a rising ease first reaches `progress`. */
 export const easeAt = (ease: (t: number) => number, progress: number) => {
   let lo = 0
   let hi = 1

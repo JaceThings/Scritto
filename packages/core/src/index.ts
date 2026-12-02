@@ -214,7 +214,6 @@ class Scritto extends ServerSafeHTMLElement {
   private _inkSpans: { end: number; from: number; ramp: number; until: number }[] = []
   private _widthTravel: number[] | null = null
   private _widthLead = 0
-  /** This flush's arriving glyphs: where each one's ink ends, and the roll that shows it. */
   private _arriving: {
     flush: number
     tail: number
@@ -429,8 +428,7 @@ class Scritto extends ServerSafeHTMLElement {
       const g = enterGlyphs[i]
       ink.push({ start: g.offset, end: Math.min(g.offset + g.width + blurPad, toW), delay: enterDelays[i], anim })
     }
-    // A kept run sliding home crosses the arriving glyphs in its way, so those
-    // wait for it as they wait for the box: reading-order offsets, as the ink's.
+    // A kept run sliding home crosses the arriving glyphs in its way, so they wait for it too.
     const along = this._isRTL ? -1 : 1
     const runs: { edge: number; back: number; before: boolean }[] = []
     if (suffixAnchor && suffixDx * along < -0.5) {
@@ -443,18 +441,13 @@ class Scritto extends ServerSafeHTMLElement {
     this._arriving = { flush: flushes, tail: enterDelays.reduce((t, d) => Math.max(t, d), 0), ink, runs }
   }
 
-  /**
-   * A flow opens the box on the same ease and time it closes it on, so an
-   * arriving glyph waits until the box has reached its ink: shown sooner, it
-   * would land on the next word while the line is still making room.
-   */
+  /** The box opens on its closing pace, so an arriving glyph waits for it or lands on the next word. */
   _paceEnters(duration: number, fromW: number, toW: number) {
     const arriving = this._arriving
     if (arriving?.flush !== flushes) return
     const showsAt = crossingFraction(this.transition.easing, 0.15) * this.transition.duration
     const grows = toW - fromW >= 0.5
     for (const { start, end, delay, anim } of arriving.ink) {
-      // How far through the pace the way has to be clear: the box past the ink's end.
       let need = grows ? Math.min((end - fromW) / (toW - fromW), 1 - 0.5 / (toW - fromW)) : 0
       for (const run of arriving.runs) {
         const gap = run.before ? run.edge - end : start - run.edge
@@ -467,7 +460,6 @@ class Scritto extends ServerSafeHTMLElement {
     }
   }
 
-  /** Shown again after its relay, from as far as the ghost had faded in. */
   _fadeFrom(opacity: number, duration: number) {
     for (const section of this._sections) {
       onClock(section.animate({ opacity: [opacity, 1] }, { duration, easing: SHRINK_EASING }))
@@ -923,7 +915,6 @@ class Scritto extends ServerSafeHTMLElement {
     this._chars = chars
   }
 
-  /** How far past `transition.duration` this update's glyphs roll, leaving or arriving. */
   _tailMs() {
     if (this._exitFlush !== flushes) return 0
     return Math.max(this._exitTail, this._arriving?.flush === flushes ? this._arriving.tail : 0)
