@@ -284,8 +284,13 @@ const install = () => {
   Object.assign(window, {
     __FLOW__: {
       count: () => flowsIn().length,
-      masks: () =>
-        flowsIn().map((flow, i) => {
+      // Read at rest: while relays are in flight their portals carry the feather and the band stands down.
+      masks: async () => {
+        for (const flow of flowsIn()) {
+          const until = performance.now() + 3000
+          while (clipOf(flow)?.style.maskImage === 'none' && performance.now() < until) await frame()
+        }
+        return flowsIn().map((flow, i) => {
           const clip = clipOf(flow)
           const mask = clip ? getComputedStyle(clip).maskImage || getComputedStyle(clip).webkitMaskImage : ''
           const fadePx = fadePxOf(mask)
@@ -301,7 +306,8 @@ const install = () => {
             overhangLeft: clipBox ? flowBox.left - clipBox.left : 0,
             overhangRight: clipBox ? clipBox.right - flowBox.right : 0,
           }
-        }),
+        })
+      },
       settled: (selector: string) => {
         const flow = document.querySelector<HTMLElement>(selector)
         if (!flow) return null
@@ -425,7 +431,7 @@ type Host = HTMLElement & {
 
 type FlowApi = {
   count(): number
-  masks(): {
+  masks(): Promise<{
     id: string
     clip: boolean
     mask: string
@@ -434,7 +440,7 @@ type FlowApi = {
     fadeIntoContent: number
     overhangLeft: number
     overhangRight: number
-  }[]
+  }[]>
   settled(selector: string): {
     ghosts: number
     clipChildren: number
