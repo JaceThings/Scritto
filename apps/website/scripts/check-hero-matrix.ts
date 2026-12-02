@@ -367,6 +367,11 @@ const cases = (values: Record<Slot, readonly string[]>): Case[] => {
         }
       }
   }
+  // The operator's repro: a long value that sends the run before it to the other line and back.
+  const relayFrom = { ...base, kind: values.kind[2] }
+  const valletta = `Il-Belt Valletta or ${values.where[0]}`
+  out.push({ name: `relay where ${values.where[0]} → ${valletta}`, from: relayFrom, actions: [{ slot: 'where', value: valletta }] })
+  out.push({ name: `relay where ${valletta} → ${values.where[0]}`, from: { ...relayFrom, where: valletta }, actions: [{ slot: 'where', value: values.where[0] }] })
   for (const at of [0.3, 0.5, 0.8]) {
     out.push({
       name: `chain where ${values.where[0]} → ${values.where[1]} → ${values.where[0]} @${at}`,
@@ -452,7 +457,106 @@ const run = async (page: Page, cdp: CDPSession, c: Case) => {
     ...spikes(animated.slice(1), new Set(marks.map((k) => k - 1))),
     ...overlap(animated),
     ...clipped(animated),
+    ...relayTravel(animated),
   ]
+}
+
+// A relayed glyph fades only where its portal hides it: a copy that turns
+// see-through while standing inside its line dissolves instead of travelling.
+const relayTravel = (frames: Frame[]) => {
+  const seqs = new Map<number, { k: number; x: Item }[]>()
+  frames.forEach((f, k) => {
+    for (const x of f.items) if (x.kind === 'ghost') (seqs.get(x.id) ?? seqs.set(x.id, []).get(x.id)!).push({ k, x })
+  })
+  const out: string[] = []
+  for (const seq of seqs.values()) {
+    const ends = [seq[0].x, seq[seq.length - 1].x]
+    if (ends.some((e) => e.cutL !== undefined || e.cutR !== undefined)) {
+      const shown = (e: Item) => (e.o > 0.02 ? Math.max(0, Math.min(e.r, e.cutR ?? 1e9) - Math.max(e.l, e.cutL ?? -1e9)) : 0)
+      const least = Math.min(...ends.map(shown))
+      if (least > 1) out.push(`relay "${ends[0].txt}" never fully crosses its line's edge: ${least.toFixed(1)}px still shows`)
+    }
+    const leaving = seq[0].x.o >= 0.5
+    const hit = seq.find((s, i) => i > 0 && (leaving ? s.x.o < 0.5 : s.x.o >= 0.5))
+    if (!hit || (hit.x.cutL === undefined && hit.x.cutR === undefined)) continue
+    const { x } = hit
+    const c = (x.l + x.r) / 2
+    const lo = (x.cutL ?? -Infinity) + x.F
+    const hi = (x.cutR ?? Infinity) - x.F
+    const inside = Math.min(c - (lo + x.F), hi - x.F - c)
+    if (inside > 0) {
+      out.push(`relay "${x.txt}" ${leaving ? 'fades out' : 'fades in'} ${inside.toFixed(1)}px inside its line at step ${hit.k}`)
+    }
+  }
+  return out
+}
+
+// Rapid toggles on the real clock: no leaving or relayed ink over a kept glyph
+// on any frame, and the sentence settles exactly where a still one stands.
+const spam = async (page: Page, from: Record<Slot, string>, slot: Slot, a: string, b: string) => {
+  await page.evaluate((from) => {
+    for (const [s, v] of Object.entries(from)) (window as any).__hero.set(s, v, false)
+  }, from)
+  await page.waitForTimeout(300)
+  const before: Frame = await page.evaluate(() => (window as any).__sample())
+  await page.evaluate(() => {
+    const w = window as any
+    w.__spam = { frames: 0, hits: [] as string[] }
+    const tick = () => {
+      if (!w.__spam) return
+      const f = w.__sample()
+      w.__spam.frames++
+      const solid = f.items.filter((x: any) => (x.kind === 'kept' || x.kind === 'flow') && x.o > 0.5)
+      for (const g of f.items) {
+        if ((g.kind !== 'ghost' && g.kind !== 'exit') || g.o <= 0.05) continue
+        const l = Math.max(g.il, g.cutL ?? -1e9)
+        const r = Math.min(g.ir, g.cutR ?? 1e9)
+        if (r - l < 1) continue
+        for (const s of solid) {
+          const ov = Math.min(r, s.ir) - Math.max(l, s.il)
+          const vy = Math.min(g.t + g.h, s.t + s.h) - Math.max(g.t, s.t)
+          if (ov <= 1 || vy < Math.min(g.h, s.h) * 0.5) continue
+          if (g.txt === s.txt && Math.abs(g.l - s.l) < 1 && Math.abs(g.t - s.t) < 1) continue
+          if (w.__spam.hits.length < 4) {
+            w.__spam.hits.push(`${g.kind} "${g.txt}" o=${g.o.toFixed(2)} over ${s.kind} "${s.txt}" by ${ov.toFixed(1)}px at frame ${w.__spam.frames}`)
+          }
+          w.__spam.count = (w.__spam.count ?? 0) + 1
+        }
+      }
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  })
+  let at = a
+  for (const gap of [90, 160]) {
+    for (let i = 0; i < 8; i++) {
+      at = at === a ? b : a
+      await page.evaluate(([s, v]) => (window as any).__hero.set(s, v, true), [slot, at])
+      await page.waitForTimeout(gap)
+    }
+  }
+  await page.waitForTimeout(2500)
+  const run = await page.evaluate(() => {
+    const w = window as any
+    const r = w.__spam
+    w.__spam = null
+    return r
+  })
+  const after: Frame = await page.evaluate(() => (window as any).__sample())
+  const out: string[] = run.hits.map((h: string) => `spam ${h}${run.count > 4 ? ` (${run.count} in all)` : ''}`).slice(0, 2)
+  const ink = (f: Frame) => f.items.filter((x) => x.kind !== 'line' && x.o > 0.02)
+  const A = ink(before)
+  const B = ink(after)
+  const left = B.filter((x) => x.kind === 'ghost' || x.kind === 'exit').length
+  let drift = 0
+  for (const x of A) {
+    const y = B.find((z) => z.txt === x.txt && Math.abs(z.l - x.l) < 40 && Math.abs(z.t - x.t) < 10)
+    drift = Math.max(drift, y ? Math.max(Math.abs(y.l - x.l), Math.abs(y.t - x.t)) : Infinity)
+  }
+  if (left || drift > 0.5 || A.length !== B.length) {
+    out.push(`spam settles off the still layout: ${left} ghost/exit glyph(s) left, ${A.length}→${B.length} glyphs, drift ${drift.toFixed(2)}px`)
+  }
+  return out
 }
 
 const reachable = await fetch(BASE, { signal: AbortSignal.timeout(4000) }).then(
@@ -486,6 +590,19 @@ for (const width of WIDTHS) {
     if (problems.length) {
       failed++
       console.log(`  FAIL ${id}`)
+      for (const p of problems.slice(0, 4)) console.log(`       ${p}`)
+    }
+  }
+  const spamFrom = { mode: values.mode[0], kind: values.kind[2], where: values.where[0] }
+  const spamId = `${width} spam where ${values.where[0]} ⇄ Il-Belt Valletta or ${values.where[0]} ×16`
+  if (!ONLY || ONLY.test(spamId)) {
+    total++
+    const problems = await spam(page, spamFrom, 'where', values.where[0], `Il-Belt Valletta or ${values.where[0]}`).catch(
+      (error) => [`threw ${String(error)}`],
+    )
+    if (problems.length) {
+      failed++
+      console.log(`  FAIL ${spamId}`)
       for (const p of problems.slice(0, 4)) console.log(`       ${p}`)
     }
   }
