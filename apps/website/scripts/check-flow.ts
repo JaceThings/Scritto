@@ -35,6 +35,7 @@ const install = () => {
     opacity: number
     slideFrom: number
     slideTo: number
+    unseen: boolean
   }
   type Shot = {
     words: number
@@ -179,6 +180,12 @@ const install = () => {
           opacity: parseFloat(getComputedStyle(ghost).opacity),
           slideFrom,
           slideTo,
+          // A relay paints only inside the clip and its portal; a box folded short of it hides the word outright.
+          unseen: [clip, ghost.closest<HTMLElement>('[data-wrap-portal]')].some((owner) => {
+            if (!owner) return false
+            const edge = owner.getBoundingClientRect()
+            return rect.bottom - 1 <= edge.top || rect.top + 1 >= edge.bottom
+          }),
         }
       }),
       anims: animsOf(flow).length,
@@ -315,9 +322,12 @@ const install = () => {
         if (!grid) return null
         const words = wordsIn(flow)
         const clip = clipOf(flow)
+        const clipBox = clip?.getBoundingClientRect()
         return {
           ghosts: ghostsIn(flow).length,
           clipChildren: clip?.childElementCount ?? 0,
+          // At rest the clip spans the flow, ready for the next relay.
+          clipFolded: !!clipBox && clipBox.height < flow.getBoundingClientRect().height - 1,
           hidden: [...words, ...hostsIn(flow)].filter(
             (el) => el.style.visibility === 'hidden' || getComputedStyle(el).visibility === 'hidden',
           ).length,
@@ -444,6 +454,7 @@ type FlowApi = {
   settled(selector: string): {
     ghosts: number
     clipChildren: number
+    clipFolded: boolean
     hidden: number
     transformed: number
     anims: number
@@ -651,6 +662,15 @@ const checkTransition = async (
     const relays = shot.ghosts.filter((ghost) => ghost.portal)
     const faint = relays.find((ghost) => ghost.opacity < 0.9)
     const still = relays.find((ghost) => Math.abs(ghost.slideFrom - ghost.slideTo) < 0.5)
+    const unseen = shot.ghosts.filter((ghost) => ghost.unseen)
+    if (unseen.length) {
+      out.violations.push({
+        flow: label,
+        rule: 'ghost-unseen',
+        detail: `frame ${sampleIndex}: ${unseen.length} ghost(s) lie outside the clip or portal that paints them (e.g. top ${round(unseen[0].top)}); the word they carry is blank on screen`,
+      })
+      break
+    }
     if (faint || still) {
       out.violations.push({
         flow: label,
@@ -779,6 +799,7 @@ const checkSettled = async (page: Page, label: string, selector: string, out: Re
       last &&
       !last.ghosts &&
       !last.clipChildren &&
+      !last.clipFolded &&
       !last.hidden &&
       !last.transformed &&
       !last.anims &&
@@ -796,7 +817,7 @@ const checkSettled = async (page: Page, label: string, selector: string, out: Re
   out.violations.push({
     flow: label,
     rule: 'settle',
-    detail: `still not clean ${SETTLE_MS}ms after the last change: ${last.ghosts} leftover ghost(s), ${last.clipChildren} clip child(ren), ${last.hidden} word(s) stuck at visibility:hidden, ${last.transformed} stray inline transform(s), ${last.anims} running animation(s), ${last.offGridWords.length} word(s) off the line grid`,
+    detail: `still not clean ${SETTLE_MS}ms after the last change: ${last.ghosts} leftover ghost(s), ${last.clipChildren} clip child(ren),${last.clipFolded ? ' a clip folded short of the flow,' : ''} ${last.hidden} word(s) stuck at visibility:hidden, ${last.transformed} stray inline transform(s), ${last.anims} running animation(s), ${last.offGridWords.length} word(s) off the line grid`,
   })
 }
 
@@ -869,6 +890,20 @@ await scenario('playground wrapped card grows and shrinks', async () => {
   for (const [from, to] of GROW_SHRINK) {
     await checkTransition(page, `#flow-wrap ${from}→${to}`, '#flow-wrap', from, to, report, true)
     await checkSettled(page, `#flow-wrap ${from}→${to}`, '#flow-wrap', report)
+  }
+})
+
+// A wrap one way and then back, landing each time, then the same pair hammered: every word shows at rest.
+await scenario('a word that wraps and unwraps shows at rest', async () => {
+  await visit('/playground')
+  for (const [from, to] of GROW_SHRINK.filter((_, i) => i % 2 === 0)) {
+    await checkTransition(page, `#flow-wrap ${from}→${to}`, '#flow-wrap', from, to, report, true)
+    await checkSettled(page, `#flow-wrap ${from}→${to}`, '#flow-wrap', report)
+    await checkTransition(page, `#flow-wrap ${to}→${from}`, '#flow-wrap', to, from, report, true)
+    await checkSettled(page, `#flow-wrap ${to}→${from} back`, '#flow-wrap', report)
+    const result = await api(page).hammer('#flow-wrap', Array.from({ length: 12 }, (_, i) => (i % 2 ? from : to)), 60)
+    if (result.error) report.violations.push({ flow: '#flow-wrap', rule: 'hammer', detail: result.error })
+    await checkSettled(page, `#flow-wrap ${from}⇄${to} ×12`, '#flow-wrap', report)
   }
 })
 
