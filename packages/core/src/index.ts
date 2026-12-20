@@ -19,6 +19,8 @@ import {
   resetAnim,
   finishIdentityAnim,
   trendOf,
+  inkWords,
+  onLines,
   onClock,
   startClock,
   stopClock,
@@ -63,6 +65,7 @@ type Layout = {
 }
 
 type Plan = Layout & {
+  wraps: boolean
   fromW: number
   fromEdge: number
   enters: HTMLElement[]
@@ -214,6 +217,7 @@ class Scritto extends ServerSafeHTMLElement {
   private _inkSpans: { end: number; from: number; ramp: number; until: number }[] = []
   private _widthTravel: number[] | null = null
   private _widthLead = 0
+  private _rides: Animation[] = []
   private _arriving: {
     flush: number
     tail: number
@@ -350,6 +354,9 @@ class Scritto extends ServerSafeHTMLElement {
     const plan = this._readyPlan
     this._readyPlan = null
     if (!plan) return
+    // Where the last ride had carried its ink is already read; the new plan places everything afresh.
+    for (const ride of this._rides) ride.cancel()
+    this._rides.length = 0
     let reached: number | null = null
     if (this._widthAnims.length && this._widthTo !== null && Math.abs(this._naturalWidth() - this._widthTo) >= 0.5) {
       reached = this.getBoundingClientRect().width - edgeSlackPx(this)
@@ -369,8 +376,32 @@ class Scritto extends ServerSafeHTMLElement {
     const enterGlyphs = this._glyphsOf(plan.enters, edge)
     const exitDelayAt = this._sweep(exits)
     const enterDelayAt = this._sweep(enterGlyphs)
-    const enterDelays = enterGlyphs.map((g) => enterDelayAt(g.offset))
-    this._startExits(plan.trend, exitDelayAt)
+    const inFlow = !!this.closest('scritto-flow')
+    // Alone, a value's old ink clears together and quickly, and the new ink only shows once it has: never text over text.
+    const exitMs = inFlow ? this.transition.duration : this.transition.duration / 2
+    const handOff =
+      inFlow || !exits.length
+        ? 0
+        : Math.max(
+            0,
+            crossingFraction(this.transition.easing, 0.9) * exitMs -
+              crossingFraction(this.transition.easing, 0.1) * this.transition.duration,
+          )
+    // Nor before glyphs kept from a change still waiting to arrive, or the value assembles right to left.
+    let pending = 0
+    if (!inFlow) {
+      const arriving = new Set<Element>(plan.enters)
+      for (const el of this._chars) {
+        if (arriving.has(el)) continue
+        for (const a of el.getAnimations()) {
+          const delay = a.effect?.getComputedTiming().delay ?? 0
+          const at = Number(a.currentTime ?? delay)
+          if (at < delay) pending = Math.max(pending, delay - at)
+        }
+      }
+    }
+    const enterDelays = enterGlyphs.map((g) => enterDelayAt(g.offset) + Math.max(handOff, pending))
+    this._startExits(plan.trend, inFlow ? exitDelayAt : () => 0, exitMs)
     this._exitEnd = exits.reduce((end, g) => Math.max(end, g.offset + g.width), this._exitEnd)
     const nowMs = clockNow()
     const duration = this.transition.duration
@@ -393,7 +424,6 @@ class Scritto extends ServerSafeHTMLElement {
     }
     this._widthLead = lastShows
     const total = this.transition.duration + this._exitTail
-    const inFlow = !!this.closest('scritto-flow')
     const carried = inFlow ? plan.fromEdge - edge : 0
     // In a flow, ink from an earlier commit is already in place; re-placing it jumps it.
     for (let i = inFlow ? this._freshExits : 0; i < this._exitingChars.length; i++) {
@@ -419,8 +449,18 @@ class Scritto extends ServerSafeHTMLElement {
     )
     this._flipRun(this._prefix, prefixDx, total)
     this._flipRun(this._suffix, suffixDx, total)
-    const rolls = this._armEnters(plan.enters, plan.trend, enterDelays)
-    if (!inFlow && this.getClientRects().length < 2) this._transitionWidth(reached ?? plan.fromW, toW, edge)
+    const rolls = this._armEnters(plan.enters, plan.trend, enterDelays, !inFlow && (handOff > 0 || pending > 0))
+    // Alone, a re-centred value moves as one label: its new and old ink ride with the kept text instead of standing apart from it.
+    if (!inFlow && Math.abs(prefixDx) >= 0.5) {
+      const timing = { duration: total, easing: SHRINK_EASING, fill: 'both' as const }
+      for (const el of plan.enters) this._rides.push(onClock(el.animate({ translate: [`${prefixDx}px`, '0px'] }, timing)))
+      for (const [group] of this._exitingChars) {
+        this._rides.push(onClock(group.animate({ translate: ['0px', `${-prefixDx}px`] }, timing)))
+      }
+    }
+    if (!inFlow && this.getClientRects().length < 2 && !plan.wraps && !this._wraps()) {
+      this._transitionWidth(reached ?? plan.fromW, toW, edge)
+    }
     const ink: { start: number; end: number; delay: number; anim: Animation }[] = []
     for (let i = 0; i < enterGlyphs.length; i++) {
       const anim = rolls[i]
@@ -442,13 +482,15 @@ class Scritto extends ServerSafeHTMLElement {
   }
 
   /** The box opens on its closing pace, so an arriving glyph waits for it or lands on the next word. */
-  _paceEnters(duration: number, fromW: number, toW: number) {
+  _paceEnters(duration: number, fromW: number, toW: number, atEnd = false) {
     const arriving = this._arriving
     if (arriving?.flush !== flushes) return
     const showsAt = crossingFraction(this.transition.easing, 0.15) * this.transition.duration
     const grows = toW - fromW >= 0.5
     for (const { start, end, delay, anim } of arriving.ink) {
-      let need = grows ? Math.min((end - fromW) / (toW - fromW), 1 - 0.5 / (toW - fromW)) : 0
+      // Held to the end edge, the box opens from its start, so a glyph waits for that edge to pass its own start.
+      const opens = atEnd ? toW - start : end
+      let need = grows ? Math.min((opens - fromW) / (toW - fromW), 1 - 0.5 / (toW - fromW)) : 0
       for (const run of arriving.runs) {
         const gap = run.before ? run.edge - end : start - run.edge
         if (gap < -0.5) continue
@@ -458,6 +500,10 @@ class Scritto extends ServerSafeHTMLElement {
       const wait = easeAt(shrinkEase, need) * duration - showsAt
       if (wait > delay) anim.effect?.updateTiming({ delay: wait })
     }
+  }
+
+  _exitGroups() {
+    return this._exitingChars.map(([group]) => group)
   }
 
   _fadeFrom(opacity: number, duration: number) {
@@ -581,6 +627,11 @@ class Scritto extends ServerSafeHTMLElement {
     return ghost
   }
 
+  /** Its ink on more than one line, whatever box the host is. One still pinned is held to a single line. */
+  private _wraps() {
+    return !this._widthAnims.length && onLines(inkWords(this.shadowRoot!, this._isRTL))
+  }
+
   _lineStart() {
     return this.shadowRoot?.querySelector<HTMLElement>('.section .word') ?? null
   }
@@ -608,7 +659,7 @@ class Scritto extends ServerSafeHTMLElement {
     })
   }
 
-  private _sweep(glyphs: Glyph[]) {
+  private _sweep(glyphs: { offset: number }[]) {
     let lo = Infinity
     let last = -Infinity
     for (const g of glyphs) {
@@ -878,6 +929,7 @@ class Scritto extends ServerSafeHTMLElement {
     const fromEdge = startOf(oldPrefix, this._isRTL)
     return {
       ...layout,
+      wraps: this._wraps(),
       fromW: this.getBoundingClientRect().width,
       fromEdge,
       enters: next.slice(prefixCount, midEnd).concat(next.slice(midEnd + suffixCount)),
@@ -994,7 +1046,7 @@ class Scritto extends ServerSafeHTMLElement {
     }
   }
 
-  private _startExits(trend: number, delayAt: (offset: number) => number) {
+  private _startExits(trend: number, delayAt: (offset: number) => number, duration = this.transition.duration) {
     const queue = this._exitQueue
     this._exitQueue = []
     for (const { group, nodes, glyphs, entry } of queue) {
@@ -1002,7 +1054,7 @@ class Scritto extends ServerSafeHTMLElement {
       for (let i = 0; i < nodes.length; i++) {
         const delay = delayAt(glyphs[i].offset)
         this._exitTail = Math.max(this._exitTail, delay)
-        this._animateChar(nodes[i], true, trend, delay, () => {
+        this._animateChar(nodes[i], true, trend, delay, duration, () => {
           // Already released; releasing again would take a live glyph.
           if (nodes[i].parentNode !== group) return
           releaseChar(nodes[i])
@@ -1018,10 +1070,15 @@ class Scritto extends ServerSafeHTMLElement {
     }
   }
 
-  private _armEnters(enters: HTMLElement[], trend: number, delays: number[]) {
+  private _armEnters(enters: HTMLElement[], trend: number, delays: number[], held = false) {
     const rolls: (Animation | null)[] = []
     for (let i = 0; i < enters.length; i++) {
       if (enters[i].textContent === SPACE) {
+        // A held word's space shows with it, not ahead of it.
+        if (held) {
+          const anim = onClock(enters[i].animate({ opacity: [0, 1] }, { ...this.transition, fill: 'both', delay: delays[i] }))
+          anim.onfinish = finishIdentityAnim
+        }
         rolls.push(null)
         continue
       }
@@ -1029,6 +1086,24 @@ class Scritto extends ServerSafeHTMLElement {
       rolls.push(this._animateChar(enters[i], false, trend, delays[i]))
     }
     return rolls
+  }
+
+  /** The in-place roll on copies a flow holds. `by` is when a glyph's place is taken as it leaves, or free as it arrives. */
+  _rollCopies(glyphs: { el: HTMLElement; offset: number; by: number }[], isOut: boolean, onDone?: () => void) {
+    const { duration, easing } = this.transition
+    const trend = this.trend || trendOf(this._prevValue, this._value)
+    const delayAt = this._sweep(glyphs)
+    const seen = crossingFraction(easing, isOut ? 0.9 : 0.15) * duration
+    let left = glyphs.length
+    let end = 0
+    for (const { el, offset, by } of glyphs) {
+      const delay = isOut ? Math.min(delayAt(offset), Math.max(by - seen, 0)) : Math.max(delayAt(offset), by - seen)
+      // However soon its place is taken, it fades: gone at once, it would blink out.
+      const ms = isOut ? duration * Math.min(Math.max(by / seen, 0.25), 1) : duration
+      this._animateChar(el, isOut, trend, delay, ms, isOut ? () => !--left && onDone?.() : undefined)
+      end = Math.max(end, delay + ms)
+    }
+    return end
   }
 
   private _cancelTracked() {
@@ -1058,7 +1133,14 @@ class Scritto extends ServerSafeHTMLElement {
     this._clearBand()
   }
 
-  private _animateChar(el: Char, isOut: boolean, trend: number, delay: number, onFinish?: () => void) {
+  private _animateChar(
+    el: Char,
+    isOut: boolean,
+    trend: number,
+    delay: number,
+    duration = this.transition.duration,
+    onFinish?: () => void,
+  ) {
     const dir = isOut ? -1 : 1
     const transform = `translateY(${dir * trend * CONFIG.y}em) scale(${CONFIG.scale}) rotateZ(${CONFIG.rotate}deg)`
     const filter = `blur(${CONFIG.blur}em)`
@@ -1084,7 +1166,7 @@ class Scritto extends ServerSafeHTMLElement {
                 transform: isOut ? transform : [transform, ''],
                 filter: isOut ? filter : [filter, ''],
               },
-        { ...this.transition, fill: 'both', delay },
+        { ...this.transition, duration, fill: 'both', delay },
       ),
     )
     if (!onFinish) {
