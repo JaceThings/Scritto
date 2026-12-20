@@ -429,6 +429,7 @@ const install = () => {
 declare global {
   interface Window {
     __FLOW__: FlowApi
+    __narrow: { count: number; set(at: number, animate: boolean): void }
   }
 }
 
@@ -990,6 +991,8 @@ await scenario('wrapping value never bulges the paragraph', async () => {
         // looks like.
         const boxes = [...flow.querySelectorAll<HTMLElement>('[data-word], [data-wrap-ghost]')]
           .filter((el) => el.style.visibility !== 'hidden' && parseFloat(getComputedStyle(el).opacity) > 0.35)
+          // A word rolling in place fades by its glyphs, over the one it replaces; the narrow scenarios read that ink.
+          .filter((el) => !el.shadowRoot?.getAnimations().length)
           .map((el) => el.getBoundingClientRect())
         let hits = 0
         for (let a = 0; a < boxes.length; a++) {
@@ -1445,6 +1448,222 @@ await scenario('retarget mid-flight never snaps', async () => {
       detail: `the live value's left edge moved ${worst.jump.toFixed(1)}px in one frame during "${worst.during}"`,
     })
   }
+})
+
+// 9. A phone-width sentence whose values wrap inside themselves. Stepped through the timeline rather than sampled, so
+// every change is read at the same instants: nothing may be drawn over its neighbour, and no value may be laid out
+// wider than the column it wraps in.
+const readNarrow = async ([from, to, only]: readonly [from: number, to: number, only?: number]) => {
+  type Ink = {
+    text: string
+    word: Element
+    owner: Element | null
+    roll: Element | null
+    leaving: boolean
+    box: DOMRect
+    left: number
+    right: number
+  }
+  const flow = document.querySelector<HTMLElement>('#narrow')
+  if (!flow) return null
+  const hosts = [...flow.querySelectorAll<HTMLElement>('scritto-text')]
+  const roots = () => [document, ...[...flow.querySelectorAll('*')].flatMap((el) => el.shadowRoot ?? [])]
+  const anims = () => [...new Set(roots().flatMap((root) => root.getAnimations()))]
+  const px = (value: string) => parseFloat(value) || 0
+
+  // What a glyph shows once every opacity and every clip or mask above it has had its say.
+  const inkOf = (el: HTMLElement, word: Element): Ink | null => {
+    const box = el.getBoundingClientRect()
+    if (!el.textContent?.trim() && !box.height) return null
+    let { left, right } = box
+    let alpha = 1
+    let roll: Element | null = null
+    let leaving = false
+    let held = false
+    for (let node: Element | null = el; node && node !== flow; ) {
+      const css = getComputedStyle(node)
+      if (css.visibility === 'hidden') return null
+      alpha *= Number(css.opacity)
+      const at = node.getBoundingClientRect()
+      if (node.hasAttribute('data-wrap-portal')) {
+        // The feather is a rem wide and shows a third of the ink two thirds of the way out.
+        held = true
+        left = Math.max(left, at.left + px(css.getPropertyValue('--scritto-portal-start')) - 10)
+        right = Math.min(right, at.left + px(css.getPropertyValue('--scritto-portal-end')) + 10)
+      }
+      if (node.hasAttribute('data-wrap-clip')) {
+        left = Math.max(left, at.left)
+        right = Math.min(right, at.right)
+      }
+      if (node.hasAttribute('data-wipe')) {
+        const wipe = px(css.getPropertyValue('--scritto-exit-wipe'))
+        if (node.getAttribute('data-wipe') === 'start') left = Math.max(left, at.left + wipe)
+        else right = Math.min(right, at.right - wipe)
+      }
+      if (node.classList.contains('exits')) leaving = true
+      const parent: Node | null = node.parentNode
+      if (!(parent instanceof ShadowRoot)) {
+        node = node.parentElement
+        continue
+      }
+      roll = parent.host
+      if (leaving && roll.getAttribute('data-shrink-clip') === '') {
+        const slack = px(getComputedStyle(roll).getPropertyValue('--scritto-flow-slack'))
+        right = Math.min(right, roll.getBoundingClientRect().right - slack)
+      }
+      node = roll
+    }
+    if (alpha <= 0.35 || right - left <= 2) return null
+    leaving ||= el.getAnimations().some((anim) => {
+      const frames = anim.effect instanceof KeyframeEffect ? anim.effect.getKeyframes() : []
+      return frames.length > 0 && Number(frames[frames.length - 1].opacity ?? 1) === 0
+    })
+    return { text: el.textContent ?? '', word, owner: roll, roll: held ? null : roll, leaving, box, left, right }
+  }
+  const painted = () => {
+    const out: (Ink | null)[] = []
+    for (const word of flow.querySelectorAll<HTMLElement>('[data-word], [data-wrap-ghost]')) {
+      if (!word.shadowRoot) out.push(inkOf(word, word))
+    }
+    for (const el of flow.querySelectorAll('*')) {
+      for (const char of el.shadowRoot?.querySelectorAll<HTMLElement>('.char') ?? []) {
+        if (char.textContent?.trim()) out.push(inkOf(char, char.parentElement ?? char))
+      }
+    }
+    return out.filter((ink) => ink !== null)
+  }
+  const worstOverlap = () => {
+    const inks = painted()
+    let worst = { px: 0, pair: '' }
+    for (let i = 0; i < inks.length; i++) {
+      for (let k = i + 1; k < inks.length; k++) {
+        const [a, b] = [inks[i], inks[k]]
+        if (a.word === b.word) continue
+        if (only !== undefined && a.owner !== hosts[only] && b.owner !== hosts[only]) continue
+        // A glyph rolling out under the one rolling in for it is the roll itself.
+        if (a.roll && b.roll && a.leaving !== b.leaving) continue
+        const tall = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top)
+        if (tall <= Math.min(a.box.height, b.box.height) * 0.5) continue
+        const over = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+        if (over > worst.px) {
+          const name = ({ word, text }: Ink) => JSON.stringify(word.textContent?.trim() || text || '▪')
+          worst = { px: over, pair: `${name(a)} over ${name(b)}` }
+        }
+      }
+    }
+    return worst
+  }
+  const widest = () =>
+    Math.max(
+      ...hosts.map((host) => {
+        // As laid out: a kept word still sliding home reads wherever its slide has it.
+        const words = [...(host.shadowRoot?.querySelectorAll('.section > .word') ?? [])].map((el) => {
+          const { transform } = getComputedStyle(el)
+          const { left, right } = el.getBoundingClientRect()
+          const slid = transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m41
+          return { left: left - slid, right: right - slid }
+        })
+        return Math.max(...words.map((r) => r.right)) - Math.min(...words.map((r) => r.left))
+      }),
+    )
+
+  window.__narrow.set(from, false)
+  await new Promise((done) => setTimeout(done, 100))
+  window.__narrow.set(to, true)
+  for (let i = 0; i < 4; i++) await Promise.resolve()
+  const running = anims()
+  const end = Math.max(0, ...running.map((anim) => Number(anim.effect?.getComputedTiming().endTime ?? 0)))
+  const room = flow.getBoundingClientRect().width
+  let worst = { px: 0, pair: '', at: 0 }
+  let wide = 0
+  // In one task, so no teardown can land between two steps.
+  for (const anim of running) anim.pause()
+  for (let at = 0; at < end; at += 10) {
+    for (const anim of running) anim.currentTime = at
+    const now = worstOverlap()
+    if (now.px > worst.px) worst = { ...now, at }
+    wide = Math.max(wide, widest())
+  }
+  for (const anim of running) anim.play()
+  await new Promise((done) => setTimeout(done, 900))
+  const rest = worstOverlap()
+  const wrapped = hosts.some((host) => {
+    const tops = [...(host.shadowRoot?.querySelectorAll('.section > .word') ?? [])].map((el) => el.getBoundingClientRect().top)
+    return Math.max(...tops) - Math.min(...tops) > 8
+  })
+  const left = hosts.filter((host) => host.getAttribute('style')).map((host) => host.getAttribute('style'))
+  return { worst, wide, room, rest, left, wrapped, moved: running.length }
+}
+
+for (const box of ['inline', 'inline-block']) {
+  await scenario(`an ${box} value that wraps on a phone never meets its neighbours`, async () => {
+    await page.setViewportSize({ width: 390, height: 600 })
+    await visit(`/narrow.html?box=${box}`)
+    const count = await page.evaluate(() => window.__narrow.count)
+    let wraps = 0
+    for (let from = 0; from < count; from++) {
+      const to = (from + 1) % count
+      const label = `#narrow ${box} ${from + 1}→${to + 1}`
+      const run = await page.evaluate(readNarrow, [from, to] as const)
+      if (!run?.moved) {
+        report.violations.push({ flow: label, rule: 'drive', detail: 'the sentence did not animate' })
+        continue
+      }
+      if (run.wrapped) wraps++
+      if (run.worst.px > 2) {
+        report.violations.push({
+          flow: label,
+          rule: 'ink-overlap',
+          detail: `${run.worst.pair} by ${round(run.worst.px)}px at ${run.worst.at}ms`,
+        })
+      }
+      if (run.wide > run.room + 1) {
+        report.violations.push({
+          flow: label,
+          rule: 'value-width',
+          detail: `a value was laid out ${round(run.wide)}px wide in a ${round(run.room)}px flow`,
+        })
+      }
+      if (run.rest.px > 2 || run.left.length) {
+        report.violations.push({
+          flow: label,
+          rule: 'rest',
+          detail: `at rest ${run.rest.pair || 'nothing'} overlaps by ${round(run.rest.px)}px, styles left: ${run.left.join(' | ') || 'none'}`,
+        })
+      }
+      await checkSettled(page, label, '#narrow', report)
+    }
+    if (!wraps) report.violations.push({ flow: box, rule: 'no-wrap', detail: 'no value wrapped, so the case it guards never ran' })
+    await page.setViewportSize({ width: 900, height: 780 })
+  })
+}
+
+// On one line before and after, a value that does not change still moves with the line it is on.
+await scenario('an inline value that stays put in its sentence slides with its line', async () => {
+  await page.setViewportSize({ width: 1280, height: 600 })
+  await visit('/narrow.html?box=inline&align=center')
+  // The changes that leave the first value alone.
+  for (const [from, to] of [[0, 1], [3, 4], [4, 5], [5, 0]] as const) {
+    const label = `#narrow centred ${from + 1}→${to + 1}`
+    const run = await page.evaluate(readNarrow, [from, to, 0] as const)
+    if (!run?.moved) {
+      report.violations.push({ flow: label, rule: 'drive', detail: 'the sentence did not animate' })
+      continue
+    }
+    if (run.wrapped) report.violations.push({ flow: label, rule: 'wrapped', detail: 'a value wrapped, so the case it guards never ran' })
+    if (run.worst.px > 2 || run.rest.px > 2) {
+      report.violations.push({
+        flow: label,
+        rule: 'ink-overlap',
+        detail: `${run.worst.pair} by ${round(run.worst.px)}px at ${run.worst.at}ms, ${round(run.rest.px)}px at rest`,
+      })
+    }
+    if (run.left.length) {
+      report.violations.push({ flow: label, rule: 'rest', detail: `styles left: ${run.left.join(' | ')}` })
+    }
+    await checkSettled(page, label, '#narrow', report)
+  }
+  await page.setViewportSize({ width: 900, height: 780 })
 })
 
 await page.screenshot({ path: `${OUT}-home.png` })

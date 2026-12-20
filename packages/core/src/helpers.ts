@@ -100,6 +100,55 @@ export const finishIdentityAnim = (event: AnimationPlaybackEvent) => {
   if (anim instanceof Animation && anim.playState === 'finished') anim.cancel()
 }
 
+type Paint = { opacity: string; transform: string; filter: string }
+export type InkWord = {
+  text: string
+  /** Where its first glyph stands among the value's. */
+  at: number
+  glyphs: HTMLElement[]
+  paint: (Paint | null)[]
+  box: { left: number; top: number; width: number; height: number }
+}
+
+const paintOf = (glyph: HTMLElement): Paint | null => {
+  if (!glyph.getAnimations().length && !glyph.hasAttribute('style')) return null
+  const { opacity, transform, filter } = getComputedStyle(glyph)
+  return { opacity, transform, filter }
+}
+
+/** A value's ink word by word, its spaces left out. `painted` reads a roll as it shows, not as it is laid out. */
+export const inkWords = (root: ShadowRoot, rtl: boolean, painted = false): InkWord[] => {
+  const out: InkWord[] = []
+  let open: InkWord | null = null
+  let at = 0
+  for (const el of root.querySelectorAll<HTMLElement>('.section > .word')) {
+    const all = [...el.children] as HTMLElement[]
+    const glyphs = all.filter((char) => char.textContent !== SPACE)
+    const text = glyphs.map((glyph) => glyph.textContent).join('')
+    const paint = glyphs.map((glyph) => (painted ? paintOf(glyph) : null))
+    const { left, top, width, height } = el.getBoundingClientRect()
+    const space = all.slice(glyphs.length).reduce((sum, char) => sum + char.getBoundingClientRect().width, 0)
+    // A kept word is already sliding by now, and where it lands is what is asked for.
+    const { transform } = getComputedStyle(el)
+    const slid = painted || transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m41
+    const box = { left: left - slid + (rtl ? space : 0), top, width: width - space, height }
+    // A kept run and the glyphs rolled in beside it are two boxes of one word, unless a line broke between them.
+    if (open && text && Math.abs(open.box.top - top) < height * 0.5) {
+      open.box.left = Math.min(open.box.left, box.left)
+      open.box.width += box.width
+      open.text += text
+      open.glyphs.push(...glyphs)
+      open.paint.push(...paint)
+    } else if (text) out.push((open = { text, at, glyphs, paint, box }))
+    if (space) open = null
+    at += all.length
+  }
+  return out
+}
+
+export const onLines = (words: { box: { top: number; height: number } }[]) =>
+  words.some(({ box }) => Math.abs(box.top - words[0].box.top) >= box.height * 0.5)
+
 let clock: CSSNumberish | null = null
 
 export const startClock = () => {

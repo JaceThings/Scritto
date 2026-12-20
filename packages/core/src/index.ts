@@ -19,6 +19,8 @@ import {
   resetAnim,
   finishIdentityAnim,
   trendOf,
+  inkWords,
+  onLines,
   onClock,
   startClock,
   stopClock,
@@ -63,6 +65,7 @@ type Layout = {
 }
 
 type Plan = Layout & {
+  wraps: boolean
   fromW: number
   fromEdge: number
   enters: HTMLElement[]
@@ -455,7 +458,9 @@ class Scritto extends ServerSafeHTMLElement {
         this._rides.push(onClock(group.animate({ translate: ['0px', `${-prefixDx}px`] }, timing)))
       }
     }
-    if (!inFlow && this.getClientRects().length < 2) this._transitionWidth(reached ?? plan.fromW, toW, edge)
+    if (!inFlow && this.getClientRects().length < 2 && !plan.wraps && !this._wraps()) {
+      this._transitionWidth(reached ?? plan.fromW, toW, edge)
+    }
     const ink: { start: number; end: number; delay: number; anim: Animation }[] = []
     for (let i = 0; i < enterGlyphs.length; i++) {
       const anim = rolls[i]
@@ -622,6 +627,11 @@ class Scritto extends ServerSafeHTMLElement {
     return ghost
   }
 
+  /** Its ink on more than one line, whatever box the host is. One still pinned is held to a single line. */
+  private _wraps() {
+    return !this._widthAnims.length && onLines(inkWords(this.shadowRoot!, this._isRTL))
+  }
+
   _lineStart() {
     return this.shadowRoot?.querySelector<HTMLElement>('.section .word') ?? null
   }
@@ -649,7 +659,7 @@ class Scritto extends ServerSafeHTMLElement {
     })
   }
 
-  private _sweep(glyphs: Glyph[]) {
+  private _sweep(glyphs: { offset: number }[]) {
     let lo = Infinity
     let last = -Infinity
     for (const g of glyphs) {
@@ -919,6 +929,7 @@ class Scritto extends ServerSafeHTMLElement {
     const fromEdge = startOf(oldPrefix, this._isRTL)
     return {
       ...layout,
+      wraps: this._wraps(),
       fromW: this.getBoundingClientRect().width,
       fromEdge,
       enters: next.slice(prefixCount, midEnd).concat(next.slice(midEnd + suffixCount)),
@@ -1075,6 +1086,24 @@ class Scritto extends ServerSafeHTMLElement {
       rolls.push(this._animateChar(enters[i], false, trend, delays[i]))
     }
     return rolls
+  }
+
+  /** The in-place roll on copies a flow holds. `by` is when a glyph's place is taken as it leaves, or free as it arrives. */
+  _rollCopies(glyphs: { el: HTMLElement; offset: number; by: number }[], isOut: boolean, onDone?: () => void) {
+    const { duration, easing } = this.transition
+    const trend = this.trend || trendOf(this._prevValue, this._value)
+    const delayAt = this._sweep(glyphs)
+    const seen = crossingFraction(easing, isOut ? 0.9 : 0.15) * duration
+    let left = glyphs.length
+    let end = 0
+    for (const { el, offset, by } of glyphs) {
+      const delay = isOut ? Math.min(delayAt(offset), Math.max(by - seen, 0)) : Math.max(delayAt(offset), by - seen)
+      // However soon its place is taken, it fades: gone at once, it would blink out.
+      const ms = isOut ? duration * Math.min(Math.max(by / seen, 0.25), 1) : duration
+      this._animateChar(el, isOut, trend, delay, ms, isOut ? () => !--left && onDone?.() : undefined)
+      end = Math.max(end, delay + ms)
+    }
+    return end
   }
 
   private _cancelTracked() {

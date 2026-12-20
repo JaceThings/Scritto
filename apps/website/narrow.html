@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>scritto narrow</title>
+    <link rel="stylesheet" href="/src/dev/dev.css" />
+  </head>
+  <body>
+    <main class="px-2.5 py-10">
+      <scritto-flow id="narrow" class="block text-[38px] leading-[1.2] font-normal text-balance">
+        I’m looking to
+        <span class="whitespace-nowrap"><scritto-text></scritto-text><span data-word class="ml-1 inline-block h-3 w-5 bg-accent"></span></span>
+        <span class="whitespace-nowrap"><scritto-text></scritto-text><span data-word class="ml-1 inline-block h-3 w-5 bg-accent"></span></span>
+        in
+        <span class="whitespace-nowrap"><scritto-text></scritto-text><span data-word class="ml-1 inline-block h-3 w-5 bg-accent"></span></span>.
+      </scritto-flow>
+    </main>
+    <script type="module">
+      import '@scritto/core'
+
+      const SENTENCES = [
+        ['buy', 'a penthouse', 'Sliema'],
+        ['buy', 'an apartment or a penthouse', 'Sliema'],
+        ['rent', 'an apartment', 'Sliema'],
+        ['buy', 'a farmhouse', 'Għarb'],
+        ['buy', 'a UCA townhouse', 'Birgu'],
+        ['buy', 'a house of character', 'Valletta'],
+      ]
+      const query = new URLSearchParams(location.search)
+      const flow = document.querySelector('#narrow')
+      const hosts = [...flow.querySelectorAll('scritto-text')]
+      flow.style.textAlign = query.get('align') ?? 'left'
+      for (const host of hosts) {
+        host.classList.toggle('inline-block', query.get('box') === 'inline-block')
+        host.setOptions({ transition: { duration: 500 }, respectMotionPreference: false })
+      }
+      // The check drives the hosts directly, so a run never waits on a timer.
+      window.__narrow = {
+        count: SENTENCES.length,
+        set: (at, animate) => hosts.forEach((host, i) => host.update(SENTENCES[at][i], animate)),
+      }
+      window.__narrow.set(0, false)
+    </script>
+  </body>
+</html>
