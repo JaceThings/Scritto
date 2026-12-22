@@ -7,8 +7,8 @@
 // when the page clock has stopped, re-centred rides clear on landing, a moved
 // flow keeps its words whole and leaves svg, style and textarea alone, a
 // detached host never revives a pooled glyph, the value is named for screen
-// readers, and a value inside another shadow root sees its clip. Run with
-// `bun run check:regressions`.
+// readers, a value inside another shadow root sees its clip, and one whose
+// direction changes later follows it. Run with `bun run check:regressions`.
 import { chromium, type Page } from 'playwright'
 
 const bundle = await Bun.build({
@@ -386,6 +386,47 @@ addCase('shadow: a value inside another shadow root sees the box that clips it',
     return [seen.light, seen.shadow]
   })
   return [[...clip, ...offscreen], [true, true, false, false]]
+})
+
+addCase('rtl: a value follows a direction that changes after connect', async (page) => {
+  await load(page, '<div id="c" style="width:400px"><scritto-text id="a"></scritto-text></div>')
+  const got = await page.evaluate(async () => {
+    const c = document.querySelector('#c') as HTMLElement
+    const a = document.querySelector('#a') as any
+    const d = document.createElement('div')
+    d.style.cssText = 'width:400px;direction:rtl'
+    const b = document.createElement('scritto-text') as any
+    d.append(b)
+    document.body.append(d)
+    a.setOptions({ respectMotionPreference: false, transition: { duration: 400 } })
+    b.setOptions({ respectMotionPreference: false, transition: { duration: 400 } })
+    a.value = '100'
+    b.value = '100'
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    c.style.direction = 'rtl'
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    a.update('1')
+    b.update('1')
+    await 0
+    const snap = (el: any) => {
+      const hasIndent = el
+        .getAnimations()
+        .some((anim: any) => anim.effect.getKeyframes().some((key: any) => key.textIndent !== undefined))
+      const anims = [...el.getAnimations(), ...el.shadowRoot.getAnimations()]
+      for (const anim of anims) {
+        anim.pause()
+        anim.currentTime = 100
+      }
+      const live = el.shadowRoot.querySelector('.section .char') as HTMLElement
+      const left = Math.round(live.getBoundingClientRect().left)
+      for (const anim of anims) anim.cancel()
+      return { hasIndent, left }
+    }
+    const toggled = snap(a)
+    const fresh = snap(b)
+    return [toggled.hasIndent, fresh.hasIndent, Math.abs(toggled.left - fresh.left)]
+  })
+  return [got, [false, false, 0]]
 })
 
 const browser = await chromium.launch()

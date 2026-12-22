@@ -338,6 +338,7 @@ class Scritto extends ServerSafeHTMLElement {
   }
 
   _prepareAnimated() {
+    this._isRTL = getComputedStyle(this).direction === 'rtl'
     this._room = this._roomAtRest()
     this._readyPlan = this._buildPlan()
   }
