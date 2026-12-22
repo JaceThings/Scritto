@@ -267,7 +267,6 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     // Ghosts are placed against this box, and an inline one has none across lines.
     if (css.display === 'inline') this.style.display = 'block'
     if (css.position === 'static') this.style.position = 'relative'
-    this._rtl = css.direction === 'rtl'
     this._insetX = parseFloat(css.borderLeftWidth) || 0
     this._insetY = parseFloat(css.borderTopWidth) || 0
     wordify(this)
@@ -345,6 +344,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
 
   _prepareReads() {
     if (!this._pending.size) return
+    this._rtl = getComputedStyle(this).direction === 'rtl'
     if (this._relayed.size) {
       const flow = this.getBoundingClientRect()
       const clip = visibleClip(this)

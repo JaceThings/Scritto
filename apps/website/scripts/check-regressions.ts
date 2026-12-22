@@ -583,6 +583,49 @@ addCase('flow: an interrupted height ease folds the clip back', async (page) => 
   return [got, [false, false, false]]
 })
 
+addCase('flow: a flow follows a direction that changes after connect', async (page) => {
+  const text = (host: string) =>
+    `The number is <scritto-text id=${host}>1</scritto-text> and it keeps rising all the time across lines.`
+  await load(
+    page,
+    `<div id="wrap" style="width:200px"><scritto-flow id="A">${text('hA')}</scritto-flow></div>
+     <div style="width:200px;direction:rtl"><scritto-flow id="B">${text('hB')}</scritto-flow></div>`,
+  )
+  const got = await page.evaluate(async () => {
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    ;(document.querySelector('#wrap') as HTMLElement).dir = 'rtl'
+    await wait(50)
+    const hA = document.querySelector('#hA') as any
+    const hB = document.querySelector('#hB') as any
+    hA.setOptions({ respectMotionPreference: false, transition: { duration: 400 } })
+    hB.setOptions({ respectMotionPreference: false, transition: { duration: 400 } })
+    const outX = async (flow: any, host: any) => {
+      host.update('1,234,567,890')
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      const ghost = [...flow.querySelectorAll<HTMLElement>('[data-wrap-ghost]')].find((g) => {
+        if (g.textContent !== 'and') return false
+        const frames = g.getAnimations()[0]?.effect instanceof KeyframeEffect ? g.getAnimations()[0].effect!.getKeyframes() : []
+        return (
+          frames.length > 1 &&
+          /translateX|none/.test(String(frames[0].transform)) &&
+          !/translateX/.test(String(frames[0].transform)) &&
+          /translateX/.test(String(frames[frames.length - 1].transform))
+        )
+      })
+      const frames = ghost ? (ghost.getAnimations()[0].effect as KeyframeEffect).getKeyframes() : []
+      const last = String(frames[frames.length - 1]?.transform ?? '')
+      return last === 'none' ? 0 : new DOMMatrix(last).m41
+    }
+    const stale = await outX(document.querySelector('#A'), hA)
+    await wait(800)
+    const fresh = await outX(document.querySelector('#B'), hB)
+    return [stale < 0, fresh < 0]
+  })
+  return [got, [true, true]]
+})
+
 const browser = await chromium.launch()
 let failed = 0
 for (const [name, run] of cases) {
