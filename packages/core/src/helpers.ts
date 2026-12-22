@@ -48,7 +48,11 @@ export const isOnscreen = (el: HTMLElement) => {
   const clip = visibleClip(el)
   if (clip.bottom <= clip.top || clip.right <= clip.left) return false
   const rect = el.getBoundingClientRect()
-  return rect.bottom > clip.top && rect.top < clip.bottom && rect.right > clip.left && rect.left < clip.right
+  // An empty value has no width, so flush with an edge it only touches the clip.
+  const slack = rect.width ? 0 : 1
+  return (
+    rect.bottom > clip.top && rect.top < clip.bottom && rect.right + slack > clip.left && rect.left - slack < clip.right
+  )
 }
 
 export type Char = HTMLElement & { pooled?: boolean }
