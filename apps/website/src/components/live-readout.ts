@@ -1,5 +1,6 @@
 import type { Scritto } from '@scritto/core'
 import { comma, company, companyCount, connectLive, lastStats, nth, sitting, type Stats } from '../lib/live'
+import { read, write } from '../lib/storage'
 
 const OPTIONS = { respectMotionPreference: true, bounce: false }
 const SAT_DURATION = 280
@@ -11,10 +12,10 @@ const reloaded = () => {
   return entry instanceof PerformanceNavigationTiming && entry.type === 'reload'
 }
 const started = (() => {
-  const stored = Number(sessionStorage.getItem(SAT_KEY))
+  const stored = Number(read('sessionStorage', SAT_KEY))
   if (!reloaded() && Number.isFinite(stored) && stored > 0 && stored <= Date.now()) return stored
   const now = Date.now()
-  sessionStorage.setItem(SAT_KEY, String(now))
+  write('sessionStorage', SAT_KEY, String(now))
   return now
 })()
 

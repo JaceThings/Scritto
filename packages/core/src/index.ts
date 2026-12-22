@@ -24,6 +24,11 @@ import {
   onClock,
   startClock,
   stopClock,
+  parentOf,
+  scaleOf,
+  measureAt,
+  rectOf,
+  rectsOf,
   type Char,
 } from './helpers'
 import {
@@ -112,7 +117,7 @@ const centerX = (rect: DOMRect) => (rect.left + rect.right) * 0.5
 const lineOf = (section: HTMLElement) => {
   let box: { left: number; right: number; top: number; bottom: number; height: number } | null = null
   for (let i = 0; i < section.children.length; i++) {
-    const r = section.children[i].getBoundingClientRect()
+    const r = rectOf(section.children[i])
     if (!r.width) continue
     if (!box) {
       box = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, height: r.height }
@@ -133,7 +138,7 @@ const startOf = (rect: DOMRect, rtl: boolean) => (rtl ? rect.right : rect.left)
 
 // offsetLeft rounds, so solve the untransformed box from its bounds: a glyph turns about its centre.
 const layoutStart = (el: HTMLElement, rtl: boolean) => {
-  const rect = el.getBoundingClientRect()
+  const rect = rectOf(el)
   const transform = getComputedStyle(el).transform
   if (transform === 'none') return startOf(rect, rtl)
   const m = new DOMMatrixReadOnly(transform)
@@ -142,6 +147,17 @@ const layoutStart = (el: HTMLElement, rtl: boolean) => {
   const width = (rect.width * Math.abs(m.d) - rect.height * Math.abs(m.c)) / det
   const center = centerX(rect) - m.e
   return rtl ? center + width * 0.5 : center - width * 0.5
+}
+
+type Caught = { running: Animation[]; from: { opacity: string; transform: string; filter: string } }
+
+/** A glyph caught mid-roll leaves from how it looks now: on top of its arrival it would fade up first. */
+const caughtMid = (el: HTMLElement): Caught | undefined => {
+  if (el.textContent === SPACE) return
+  const running = el.getAnimations()
+  if (!running.length) return
+  const { opacity, transform, filter } = getComputedStyle(el)
+  return { running, from: { opacity, transform, filter } }
 }
 
 const pending = new Set<Scritto>()
@@ -159,6 +175,7 @@ const enqueue = (el: Scritto) => {
 const flushAnimated = () => {
   flushScheduled = false
   flushes++
+  const now = performance.now()
   const list = [...pending]
   pending.clear()
   const each = (fn: (el: Scritto) => void) => {
@@ -178,7 +195,7 @@ const flushAnimated = () => {
   flushStats.commit += performance.now() - t
 
   t = performance.now()
-  startClock()
+  startClock(now)
   try {
     each((el) => {
       el._finishAnimated()
@@ -226,16 +243,19 @@ class Scritto extends ServerSafeHTMLElement {
   } | null = null
   private _bandHold: { group: HTMLElement; at: number; fade: number }[] = []
   private _runWipes: Animation[] = []
-  private _blockified = false
+  private _borrowed = new Map<string, { was: string; priority: string; set: string }>()
   private _wrapHeld = false
   private _isRTL = false
   private _value = ''
   private _prevValue = ''
   private _plain = document.createTextNode('')
+  // Only hidden glyphs are drawn, so the value is named here. A role or label on the tag still wins.
+  private _internals = this.attachInternals()
   private _readyPlan: Plan | null = null
   private _anims: Animation[] = []
+  private _scale = 1
 
-  public transition: Transition = DEFAULT_TRANSITION
+  public transition: Transition = { ...DEFAULT_TRANSITION }
   public trend: Trend = 0
   public edgeFade: EdgeFade = 'auto'
   public respectMotionPreference = true
@@ -243,6 +263,7 @@ class Scritto extends ServerSafeHTMLElement {
 
   constructor() {
     super()
+    this._internals.role = 'img'
     const shadow = this.attachShadow({ mode: 'open' })
     if (styleSheet) shadow.adoptedStyleSheets = [styleSheet]
     this._exits.toggleAttribute('inert', true)
@@ -252,7 +273,11 @@ class Scritto extends ServerSafeHTMLElement {
 
   connectedCallback() {
     // Not in the constructor: adding children there makes createElement() fail.
-    if (this._plain.parentNode !== this) this.append(this._plain)
+    if (this._plain.parentNode !== this) {
+      // Server-rendered or cloned, text already in the tag is the starting value.
+      if (!this._value) this._setText((this.textContent ?? '').trim())
+      this.replaceChildren(this._plain)
+    }
     this._isRTL = getComputedStyle(this).direction === 'rtl'
     this._render()
   }
@@ -270,12 +295,16 @@ class Scritto extends ServerSafeHTMLElement {
     this.update(v, false)
   }
 
+  private _setText(text: string) {
+    this._value = this._plain.nodeValue = this._internals.ariaLabel = text
+  }
+
   update(v: Value, withAnimation = true) {
     v = v + ''
     if (v === this._value) return
-    this._prevValue = this._value
-    this._value = v
-    this._plain.nodeValue = v
+    // Several updates in one tick roll once, from the value still on show.
+    if (!pending.has(this)) this._prevValue = this._value
+    this._setText(v)
     const animate =
       withAnimation && !(this.respectMotionPreference && isReducedMotion()) && isOnscreen(this)
     if (!animate) {
@@ -315,12 +344,15 @@ class Scritto extends ServerSafeHTMLElement {
   }
 
   _prepareAnimated() {
+    this._scale = scaleOf(parentOf(this))
+    measureAt(this._scale)
+    this._isRTL = getComputedStyle(this).direction === 'rtl'
     this._room = this._roomAtRest()
     this._readyPlan = this._buildPlan()
   }
 
   private _roomAtRest() {
-    const box = this.getBoundingClientRect()
+    const box = rectOf(this)
     const bounds = boundsOf(this)
     const beside = this._besideOnLine(box, Math.max(box.width, bounds.width - box.width))
     const before = box.left - bounds.left
@@ -333,10 +365,7 @@ class Scritto extends ServerSafeHTMLElement {
 
   _commitAnimated() {
     const plan = this._readyPlan
-    if (!plan) {
-      this._reset()
-      return
-    }
+    if (!plan) return
     this._cancelTracked()
     this._exitTail = 0
     this._exitFlush = flushes
@@ -354,22 +383,23 @@ class Scritto extends ServerSafeHTMLElement {
     const plan = this._readyPlan
     this._readyPlan = null
     if (!plan) return
+    measureAt(this._scale)
     // Where the last ride had carried its ink is already read; the new plan places everything afresh.
     for (const ride of this._rides) ride.cancel()
     this._rides.length = 0
     let reached: number | null = null
     if (this._widthAnims.length && this._widthTo !== null && Math.abs(this._naturalWidth() - this._widthTo) >= 0.5) {
-      reached = this.getBoundingClientRect().width - edgeSlackPx(this)
+      reached = rectOf(this).width - edgeSlackPx(this)
       for (let i = 0; i < this._widthAnims.length; i++) this._widthAnims[i].cancel()
       this._widthAnims.length = 0
       this._clearWidth()
     }
-    const newPrefix = this._prefix.getBoundingClientRect()
-    const newSuffix = this._suffix.getBoundingClientRect()
-    const prefixAnchor = plan.prefixCount ? this._chars[0].getBoundingClientRect() : null
-    const suffixAnchor = plan.suffixCount ? this._chars[plan.midEnd].getBoundingClientRect() : null
+    const newPrefix = rectOf(this._prefix)
+    const newSuffix = rectOf(this._suffix)
+    const prefixAnchor = plan.prefixCount ? rectOf(this._chars[0]) : null
+    const suffixAnchor = plan.suffixCount ? rectOf(this._chars[plan.midEnd]) : null
     const edge = startOf(newPrefix, this._isRTL)
-    const box = this.getBoundingClientRect()
+    const box = rectOf(this)
     const toW = box.width
     this._toReach = Math.max(toW, this._inkReach())
     const exits = plan.exitGlyphs.concat(plan.tailGlyphs)
@@ -453,7 +483,11 @@ class Scritto extends ServerSafeHTMLElement {
     // Alone, a re-centred value moves as one label: its new and old ink ride with the kept text instead of standing apart from it.
     if (!inFlow && Math.abs(prefixDx) >= 0.5) {
       const timing = { duration: total, easing: SHRINK_EASING, fill: 'both' as const }
-      for (const el of plan.enters) this._rides.push(onClock(el.animate({ translate: [`${prefixDx}px`, '0px'] }, timing)))
+      for (const el of plan.enters) {
+        const ride = onClock(el.animate({ translate: [`${prefixDx}px`, '0px'] }, timing))
+        ride.onfinish = finishIdentityAnim
+        this._rides.push(ride)
+      }
       for (const [group] of this._exitingChars) {
         this._rides.push(onClock(group.animate({ translate: ['0px', `${-prefixDx}px`] }, timing)))
       }
@@ -528,7 +562,7 @@ class Scritto extends ServerSafeHTMLElement {
       const fromLeft = run.left + dx
       const fromRight = run.right + dx
       for (const [group] of this._exitingChars) {
-        const g = group.getBoundingClientRect()
+        const g = rectOf(group)
         if (Math.min(g.bottom, run.bottom) - Math.max(g.top, run.top) <= Math.min(g.height, run.height) * 0.5) continue
         const centre = centerX(g)
         const left = dx > 0
@@ -568,14 +602,14 @@ class Scritto extends ServerSafeHTMLElement {
   _readBand() {
     this._bandHold = []
     if (this.getAttribute('data-shrink-clip') !== '' || !this._exitingChars.length) return
-    const box = this.getBoundingClientRect()
+    const box = rectOf(this)
     const slack = parseFloat(this.style.getPropertyValue(FLOW_SLACK_VAR)) || 0
     const fade = parseFloat(getComputedStyle(this).getPropertyValue(FLOW_FADE_VAR)) || 0
     const end = this._isRTL ? box.left + slack : box.right - slack
     const pad = blockSlackPx(this)
     for (const [group] of this._exitingChars) {
       if (group.hasAttribute('data-wipe')) continue
-      const r = group.getBoundingClientRect()
+      const r = rectOf(group)
       const at = this._isRTL ? r.right + pad - end : end - r.left + pad
       const held = Number(group.dataset.band ?? Infinity)
       this._bandHold.push({ group, at: Math.min(at, held), fade })
@@ -603,10 +637,10 @@ class Scritto extends ServerSafeHTMLElement {
   }
 
   _inkReach() {
-    const box = this.getBoundingClientRect()
+    const box = rectOf(this)
     let reach = 0
     for (const section of this._sections) {
-      const r = section.getBoundingClientRect()
+      const r = rectOf(section)
       if (!r.width) continue
       reach = Math.max(reach, this._isRTL ? box.right - r.left : r.right - box.left)
     }
@@ -653,7 +687,7 @@ class Scritto extends ServerSafeHTMLElement {
 
   private _glyphsOf(nodes: HTMLElement[], from: number): Glyph[] {
     return nodes.map((el) => {
-      const rect = el.getBoundingClientRect()
+      const rect = rectOf(el)
       const start = startOf(rect, this._isRTL)
       return { offset: Math.abs(start - from), width: rect.width, left: start, top: rect.top, height: rect.height }
     })
@@ -671,6 +705,26 @@ class Scritto extends ServerSafeHTMLElement {
     return (offset: number) => (step * Math.min(Math.max(offset - lo, 0), reach)) / reach
   }
 
+  _borrow(prop: string, value: string) {
+    let held = this._borrowed.get(prop)
+    if (!held) {
+      held = { was: this.style.getPropertyValue(prop), priority: this.style.getPropertyPriority(prop), set: '' }
+      this._borrowed.set(prop, held)
+    }
+    this.style.setProperty(prop, value)
+    held.set = this.style.getPropertyValue(prop)
+  }
+
+  // What the page wrote during the roll wins.
+  _giveBack() {
+    for (const [prop, held] of this._borrowed) {
+      if (this.style.getPropertyValue(prop) !== held.set) continue
+      if (held.was) this.style.setProperty(prop, held.was, held.priority)
+      else this.style.removeProperty(prop)
+    }
+    this._borrowed.clear()
+  }
+
   private _transitionWidth(fromW: number, toW: number, edge: number) {
     if (this._widthAnims.length && this._widthTiming) {
       const elapsed = Number(this._widthAnims[0].currentTime ?? 0)
@@ -685,31 +739,30 @@ class Scritto extends ServerSafeHTMLElement {
       return
     }
     if (Math.abs(toW - fromW) < 0.5) return
-    const box = this.getBoundingClientRect()
+    const box = rectOf(this)
     const css = getComputedStyle(this)
     if (css.display === 'inline') {
       const top = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.borderTopWidth) || 0)
       const bottom = (parseFloat(css.paddingBottom) || 0) + (parseFloat(css.borderBottomWidth) || 0)
-      this.style.display = 'inline-block'
-      if (top) this.style.marginTop = `${-top}px`
-      if (bottom) this.style.marginBottom = `${-bottom}px`
-      this._blockified = true
+      this._borrow('display', 'inline-block')
+      if (top) this._borrow('margin-top', `${-top}px`)
+      if (bottom) this._borrow('margin-bottom', `${-bottom}px`)
     }
-    this.style.textAlign = 'start'
+    this._borrow('text-align', 'start')
     this._holdWrap(true)
     const total = this.transition.duration + this._exitTail
     const envelope = this._inkEnvelope(fromW, toW, total)
     const timing = { duration: total, easing: envelope ? 'linear' : SHRINK_EASING, fill: 'forwards' as const }
-    this.style.flexShrink = '0'
+    this._borrow('flex-shrink', '0')
     const slack = edgeSlackPx(this)
-    this.style.marginInlineEnd = `${-slack}px`
+    this._borrow('margin-inline-end', `${-slack}px`)
     // Pinned to the two-keyframe track while the shifts are measured; the envelope goes on after.
     const anim = onClock(this.animate({ width: [`${fromW + slack}px`, `${toW + slack}px`] }, timing))
     anim.id = WIDTH_ANIM
     this._widthTo = toW
     this._widthTiming = timing
     this._widthTravel = envelope ? envelope.map((w) => (w - toW) / (fromW - toW)) : null
-    const start = this.getBoundingClientRect()
+    const start = rectOf(this)
     const rtl = this._isRTL
     const startEdge = rtl ? start.right : start.left
     const endEdge = rtl ? start.left + slack : start.right - slack
@@ -801,7 +854,7 @@ class Scritto extends ServerSafeHTMLElement {
   private _naturalWidth() {
     const css = getComputedStyle(this)
     let content = 0
-    for (const section of this._sections) content += section.getBoundingClientRect().width
+    for (const section of this._sections) content += rectOf(section).width
     return (
       content +
       (parseFloat(css.paddingInlineStart) || 0) +
@@ -825,10 +878,9 @@ class Scritto extends ServerSafeHTMLElement {
     let block: HTMLElement | null = this.parentElement
     while (block && /^(inline|table)/.test(getComputedStyle(block).display)) block = block.parentElement
     const beside = { start: false, end: false }
-    if (!block) return beside
     const range = document.createRange()
-    range.selectNodeContents(block)
-    const rects = range.getClientRects()
+    range.selectNodeContents(block ?? this.getRootNode())
+    const rects = rectsOf(range)
     for (let i = 0; i < rects.length; i++) {
       const r = rects[i]
       if (r.width === 0) continue
@@ -849,18 +901,8 @@ class Scritto extends ServerSafeHTMLElement {
     this._widthTiming = null
     this._widthDx = 0
     this._widthTravel = null
-    this.style.flexShrink = ''
-    if (this._blockified) {
-      this.style.display = ''
-      this.style.paddingTop = ''
-      this.style.paddingBottom = ''
-      this.style.marginTop = ''
-      this.style.marginBottom = ''
-      this._blockified = false
-    }
-    this.style.textAlign = ''
+    this._giveBack()
     this._holdWrap(false)
-    this.style.marginInlineEnd = ''
     this._clearBand()
   }
 
@@ -904,7 +946,7 @@ class Scritto extends ServerSafeHTMLElement {
     const trend = this.trend || trendOf(this._prevValue, this._value)
 
     // The first fragment, not the union: offsetLeft is measured from where the first line starts.
-    const boxOf = (el: HTMLElement) => el.getClientRects()[0] ?? el.getBoundingClientRect()
+    const boxOf = (el: HTMLElement) => rectsOf(el)[0] ?? rectOf(el)
     const oldPrefix = boxOf(this._prefix)
     const oldSuffixRect = boxOf(this._suffix)
     const midRect = boxOf(this._middle)
@@ -924,13 +966,13 @@ class Scritto extends ServerSafeHTMLElement {
     const { prefixCount, suffixCount, oldSuffix, midEnd, exitingTail, next } = layout
     const prefixAnchor = prefixCount ? this._chars[0] : null
     const runAnchor = suffixCount ? this._chars[oldSuffix] : null
-    const prefixAnchorRect = prefixAnchor?.getBoundingClientRect()
-    const runAnchorRect = runAnchor?.getBoundingClientRect()
+    const prefixAnchorRect = prefixAnchor ? rectOf(prefixAnchor) : null
+    const runAnchorRect = runAnchor ? rectOf(runAnchor) : null
     const fromEdge = startOf(oldPrefix, this._isRTL)
     return {
       ...layout,
       wraps: this._wraps(),
-      fromW: this.getBoundingClientRect().width,
+      fromW: rectOf(this).width,
       fromEdge,
       enters: next.slice(prefixCount, midEnd).concat(next.slice(midEnd + suffixCount)),
       trend,
@@ -967,10 +1009,10 @@ class Scritto extends ServerSafeHTMLElement {
     reconcileWords(this._suffix, chars, midEnd, midEnd + suffixCount)
     reconcileWords(this._tail, chars, midEnd + suffixCount, chars.length)
     // A survivor owns its roll: clear its inline style, which its effect outranks, rather than cancel it.
+    // A fresh glyph has none: the pool only holds clean ones.
     const kept = new Set(this._chars)
     for (let i = 0; i < chars.length; i++) {
       if (kept.has(chars[i])) clearAnimStyle(chars[i])
-      else resetAnim(chars[i])
     }
     this._chars = chars
   }
@@ -1049,12 +1091,14 @@ class Scritto extends ServerSafeHTMLElement {
   private _startExits(trend: number, delayAt: (offset: number) => number, duration = this.transition.duration) {
     const queue = this._exitQueue
     this._exitQueue = []
+    // Every read before any roll starts: one between two starts costs a style pass per glyph.
+    const caught = new Map(queue.flatMap(({ nodes }) => nodes.map((node) => [node, caughtMid(node)] as const)))
     for (const { group, nodes, glyphs, entry } of queue) {
       let left = nodes.length
       for (let i = 0; i < nodes.length; i++) {
         const delay = delayAt(glyphs[i].offset)
         this._exitTail = Math.max(this._exitTail, delay)
-        this._animateChar(nodes[i], true, trend, delay, duration, () => {
+        this._animateChar(nodes[i], true, trend, delay, duration, caught.get(nodes[i]), () => {
           // Already released; releasing again would take a live glyph.
           if (nodes[i].parentNode !== group) return
           releaseChar(nodes[i])
@@ -1100,7 +1144,15 @@ class Scritto extends ServerSafeHTMLElement {
       const delay = isOut ? Math.min(delayAt(offset), Math.max(by - seen, 0)) : Math.max(delayAt(offset), by - seen)
       // However soon its place is taken, it fades: gone at once, it would blink out.
       const ms = isOut ? duration * Math.min(Math.max(by / seen, 0.25), 1) : duration
-      this._animateChar(el, isOut, trend, delay, ms, isOut ? () => !--left && onDone?.() : undefined)
+      this._animateChar(
+        el,
+        isOut,
+        trend,
+        delay,
+        ms,
+        isOut ? caughtMid(el) : undefined,
+        isOut ? () => !--left && onDone?.() : undefined,
+      )
       end = Math.max(end, delay + ms)
     }
     return end
@@ -1139,21 +1191,14 @@ class Scritto extends ServerSafeHTMLElement {
     trend: number,
     delay: number,
     duration = this.transition.duration,
+    caught?: Caught,
     onFinish?: () => void,
   ) {
     const dir = isOut ? -1 : 1
     const transform = `translateY(${dir * trend * CONFIG.y}em) scale(${CONFIG.scale}) rotateZ(${CONFIG.rotate}deg)`
     const filter = `blur(${CONFIG.blur}em)`
-    // Caught mid-arrival it leaves from how it looks now: on top of its arrival it would fade up first.
-    let from: { opacity: string; transform: string; filter: string } | null = null
-    if (isOut && el.textContent !== SPACE) {
-      const running = el.getAnimations()
-      if (running.length) {
-        const cs = getComputedStyle(el)
-        from = { opacity: cs.opacity, transform: cs.transform, filter: cs.filter }
-        for (const a of running) a.cancel()
-      }
-    }
+    const from = caught?.from
+    if (caught) for (const a of caught.running) a.cancel()
     // A space runs a no-op animation so it holds its slot on the glyphs' clock.
     const anim = onClock(
       el.animate(

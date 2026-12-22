@@ -4,8 +4,12 @@ import {
   createEl,
   easeAt,
   inkWords,
+  measureAt,
   onClock,
   onLines,
+  rectOf,
+  rectsOf,
+  scaleOf,
   shrinkEase,
   visibleClip,
   type InkWord,
@@ -44,6 +48,8 @@ type FlowHost = HTMLElement & {
   _finalReach?: () => number
   _readBand?: () => void
   _holdBand?: () => void
+  _borrow?: (prop: string, value: string) => void
+  _giveBack?: () => void
   _rollCopies?: (glyphs: Rolling[], isOut: boolean, onDone?: () => void) => number
 }
 type Box = { left: number; top: number; width: number; height: number }
@@ -131,7 +137,7 @@ const PORTAL_STYLE = `position:absolute;inset:0;pointer-events:none;mask-image:l
 
 // The first fragment: a wrapped value's union spans the column and reads as a sideways jump.
 const boxOf = (el: HTMLElement, origin: DOMRect, insetX: number, insetY: number): Box => {
-  const rect = el.getClientRects()[0] ?? el.getBoundingClientRect()
+  const rect = rectsOf(el)[0] ?? rectOf(el)
   return {
     left: rect.left - origin.left - insetX,
     top: rect.top - origin.top - insetY,
@@ -159,6 +165,9 @@ const lowerBound = (words: HTMLElement[], target: number) => {
   return lo
 }
 
+/** Text a flow leaves alone: values and words it already holds, its own ghosts, and elements an HTML span would break. */
+const SEALED = 'scritto-text,[data-word],[data-wrap-clip],svg,math,script,style,textarea'
+
 const wordify = (root: HTMLElement) => {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   const nodes: Text[] = []
@@ -166,7 +175,8 @@ const wordify = (root: HTMLElement) => {
     if (walker.currentNode instanceof Text) nodes.push(walker.currentNode)
   }
   for (const node of nodes) {
-    if (node.parentElement?.closest('scritto-text')) continue
+    const sealed = node.parentElement?.closest(SEALED)
+    if (sealed && root.contains(sealed)) continue
     const parts = node.textContent?.split(/(\s+)/) ?? []
     // A lone token has no whitespace to split on, and left bare it jumps while the words around it slide.
     if (!parts.some((part) => part && !/^\s+$/.test(part))) continue
@@ -250,6 +260,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   private _toH = 0
   // The natural height an ease is heading for: the box is shorter than its lines until it lands.
   private _heightTo = 0
+  private _scale = 1
 
   constructor() {
     super()
@@ -263,7 +274,6 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     // Ghosts are placed against this box, and an inline one has none across lines.
     if (css.display === 'inline') this.style.display = 'block'
     if (css.position === 'static') this.style.position = 'relative'
-    this._rtl = css.direction === 'rtl'
     this._insetX = parseFloat(css.borderLeftWidth) || 0
     this._insetY = parseFloat(css.borderTopWidth) || 0
     wordify(this)
@@ -308,7 +318,6 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     if (!this._pending.size) return
     this._gen += 1
     this._drop()
-    for (const prev of this._hosts) if (!this._pending.has(prev)) this._clearHost(prev)
     this._hosts = new Set(this._pending)
     this._resetWords()
     for (const [host, fade] of this._fromFade) {
@@ -320,7 +329,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   private _visibleRange() {
     const words = this._wordEls
     if (!words.length) return [0, 0] as const
-    const flow = this.getBoundingClientRect()
+    const flow = rectOf(this)
     const clip = visibleClip(this)
     const visibleTop = Math.max(flow.top, clip.top)
     const visibleBottom = Math.min(Math.max(flow.bottom, flow.top + this._heightTo), clip.bottom)
@@ -333,7 +342,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   private _measureSlice(lo: number, hi: number) {
     const words = this._wordEls
     // Not viewport: a scroll between the two reads would look like every word changing line.
-    const origin = this.getBoundingClientRect()
+    const origin = rectOf(this)
     const out = new Array<Box>(Math.max(0, hi - lo))
     for (let i = lo; i < hi; i++) out[i - lo] = boxOf(words[i], origin, this._insetX, this._insetY)
     return out
@@ -341,13 +350,16 @@ class ScrittoFlow extends ServerSafeHTMLElement {
 
   _prepareReads() {
     if (!this._pending.size) return
+    this._scale = scaleOf(this)
+    measureAt(this._scale)
+    this._rtl = getComputedStyle(this).direction === 'rtl'
     if (this._relayed.size) {
-      const flow = this.getBoundingClientRect()
+      const flow = rectOf(this)
       const clip = visibleClip(this)
       const top = Math.max(flow.top, clip.top)
       const bottom = Math.min(flow.bottom, clip.bottom)
       for (const host of this._relayed) {
-        const r = host.getBoundingClientRect()
+        const r = rectOf(host)
         if (!host.getClientRects().length || r.bottom <= top || r.top >= bottom) this._pending.delete(host)
       }
       this._relayed.clear()
@@ -356,8 +368,8 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     this._lo = lo
     this._hi = hi
     // As rendered, so an ease still under way picks up where it stands.
-    this._fromH = this.getBoundingClientRect().height
-    this._clipH = this._clip.getBoundingClientRect().height
+    this._fromH = rectOf(this).height
+    this._clipH = rectOf(this._clip).height
     this._fromShown.clear()
     this._fromCut.clear()
     this._first = this._measureSlice(lo, hi)
@@ -412,12 +424,12 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     const split = !!copies || host.getClientRects().length > 1 || onLines(words)
     this._before.set(host, { words, glyphs: [...host.shadowRoot.querySelectorAll('.section .char')], split })
     for (const group of host._exitGroups?.() ?? []) {
-      if (getComputedStyle(group).visibility !== 'hidden') this._fromExits.set(group, group.getBoundingClientRect())
+      if (getComputedStyle(group).visibility !== 'hidden') this._fromExits.set(group, rectOf(group))
     }
   }
 
   private _within(box: Box): Box {
-    const { left, top } = this.getBoundingClientRect()
+    const { left, top } = rectOf(this)
     return { ...box, left: box.left - left - this._insetX, top: box.top - top - this._insetY }
   }
 
@@ -452,8 +464,9 @@ class ScrittoFlow extends ServerSafeHTMLElement {
 
   _measureLast() {
     if (!this._pending.size) return false
+    measureAt(this._scale)
     this._last = this._measureSlice(this._lo, this._hi)
-    this._toH = this.getBoundingClientRect().height
+    this._toH = rectOf(this).height
     this._toPad = this._padOf()
     this._toBox.clear()
     this._toAt.clear()
@@ -490,7 +503,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   }
 
   private _boxOf(el: HTMLElement) {
-    return boxOf(el, this.getBoundingClientRect(), this._insetX, this._insetY)
+    return boxOf(el, rectOf(this), this._insetX, this._insetY)
   }
 
   private _padOf(): Pad {
@@ -501,9 +514,6 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   private _fitClip() {
     // Portals already hold each ghost to its line; a band over them squares their ramps.
     this._clip.style.maskImage = this._portals ? 'none' : CLIP_MASK
-    // Back to the band's own box: an empty value would drop its bottom and fold it to nothing.
-    this._clip.style.bottom = '0'
-    this._clip.style.height = ''
     const left = Math.min(this._fromPad.left, this._toPad.left)
     const right = Math.min(this._fromPad.right, this._toPad.right)
     this._clip.style.left = left ? `calc(${left}px - ${GUTTER})` : `-${GUTTER}`
@@ -525,15 +535,11 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     this._touched.length = 0
   }
 
-  private _clearHost(host: FlowHost | null) {
-    if (!host) return
+  private _clearHost(host: FlowHost) {
+    // A value that has left gave its styles back as it went, and what it wears now is its own.
+    if (host.closest('scritto-flow') !== this) return
     host._holdWrap?.(false)
-    for (const anim of host.getAnimations()) if (anim.id === WIDTH_ANIM) anim.cancel()
-    host.style.width = ''
-    host.style.marginInlineEnd = ''
-    host.style.removeProperty(FLOW_SLACK_VAR)
-    host.style.display = ''
-    host.style.textAlign = ''
+    host._giveBack?.()
     host._clearBand?.()
   }
 
@@ -543,6 +549,9 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     this._heightTo = 0
     // At rest the clip keeps its band: portals only stand in for it while they run.
     this._clip.style.maskImage = CLIP_MASK
+    // Back to the band's own box: an empty value would drop its bottom and fold it to nothing.
+    this._clip.style.bottom = '0'
+    this._clip.style.height = ''
     clearTimeout(this._settleTimer)
     this._settleTimer = undefined
     for (const ride of this._rides) {
@@ -556,6 +565,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     this._anims.length = 0
     for (const child of [...this._clip.children]) if (!this._leaving.has(child)) child.remove()
     for (const host of this._hosts) this._clearHost(host)
+    this._hosts.clear()
   }
 
   // A shared teardown would cancel every in-flight ghost when the first one ended.
@@ -574,6 +584,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   }
 
   _playMeasured() {
+    measureAt(this._scale)
     const gen = this._gen
     const hosts = [...this._pending]
     this._pending.clear()
@@ -738,19 +749,22 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     if (Math.abs(toW - fromW) < 0.5) return
     // Free to wrap, ink in a box held narrower than itself takes a second line for the whole roll.
     host._holdWrap?.(true)
-    host.style.display = 'inline-block'
+    host._borrow?.('display', 'inline-block')
     const slack = edgeSlackPx(host)
-    host.style.setProperty(FLOW_SLACK_VAR, `${slack}px`)
-    host.style.width = `${fromW + slack}px`
-    host.style.marginInlineEnd = `${toW - fromW - slack}px`
-    host.style.textAlign = 'start'
+    host._borrow?.(FLOW_SLACK_VAR, `${slack}px`)
+    host._borrow?.('width', `${fromW + slack}px`)
+    host._borrow?.('margin-inline-end', `${toW - fromW - slack}px`)
+    host._borrow?.('text-align', 'start')
     const anim = play(
       host,
       [
         { width: `${fromW + slack}px`, marginInlineEnd: `${toW - fromW - slack}px` },
         { width: `${toW + slack}px`, marginInlineEnd: `${-slack}px` },
       ],
-      () => this._clearHost(host),
+      () => {
+        anim.cancel()
+        this._clearHost(host)
+      },
     )
     anim.id = WIDTH_ANIM
     if (atEnd) this._holdToEnd(host, play, toW - fromW)
@@ -844,7 +858,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   }
 
   private _gutterPx() {
-    return this.getBoundingClientRect().left - this._clip.getBoundingClientRect().left
+    return rectOf(this).left - rectOf(this._clip).left
   }
 
   private _pin(ghost: HTMLElement, at: Box, gutterPx: number, into: HTMLElement = this._clip) {
@@ -1120,7 +1134,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
         const was = this._fromExits.get(group)
         if (!was) continue
         group.style.translate = 'none'
-        const now = group.getBoundingClientRect()
+        const now = rectOf(group)
         group.style.translate = `${was.left - now.left}px ${was.top - now.top}px`
         group.style.visibility = 'visible'
       }
@@ -1259,7 +1273,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
         // Their widths laid end to end: WebKit reports a fresh right-to-left run as if it ran the other way.
         let edge = this._rtl ? at.left + at.width : at.left
         return this._glyphsIn(ghost).map((glyph, i) => {
-          const { width } = glyph.getBoundingClientRect()
+          const { width } = rectOf(glyph)
           const left = this._rtl ? edge - width : edge
           edge = this._rtl ? left : left + width
           return { glyph, paint: word.paint[i], node: word.glyphs[i], index: word.at + i, at: { ...at, left, width }, ride, host }
@@ -1268,7 +1282,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     const olds = copies(out, 'a')
     const news = copies(into, 'b')
     // Nor may arriving ink show past the column, or past its line's ends while the word it rides with is still behind one.
-    const { width } = this.getBoundingClientRect()
+    const { width } = rectOf(this)
     const column = { lo: 0, hi: width }
     const masked = keep.some(({ cut, a }) => this._crossing(cut, a))
     const [from, to] = masked && was && will ? [was, will] : [column, column]

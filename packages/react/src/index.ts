@@ -7,7 +7,7 @@ declare global {
   namespace React {
     namespace JSX {
       interface IntrinsicElements {
-        'scritto-text': React.DetailedHTMLProps<React.HTMLAttributes<HTMLElement>, HTMLElement>;
+        'scritto-text': React.DetailedHTMLProps<React.HTMLAttributes<HTMLElement>, HTMLElement> & { class?: string };
       }
     }
   }

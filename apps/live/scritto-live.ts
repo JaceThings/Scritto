@@ -41,7 +41,7 @@ type Runtime = {
   sidSockets: Map<string, Set<Socket>>
   totals: Totals
   here: number
-  ready: Promise<void>
+  ready: Promise<void> | null
   presence: Promise<void>
   subscriber: Bun.RedisClient | null
   subscribing: boolean
@@ -258,7 +258,7 @@ const closeSocket = (ws: Socket) => {
   if (peers.size) return
   data.runtime.sidSockets.delete(data.sid)
   data.runtime.presence = data.runtime.presence.then(async () => {
-    await data.runtime.ready
+    await whenReady(data.runtime)
     const here = await setSocketPresence(data.runtime, data.sid, false)
     data.runtime.here = here
     broadcast(data.runtime, snapshot(data.runtime))
@@ -335,8 +335,15 @@ const initializeRuntime = async (runtime: Runtime) => {
   runtime.here = await zcard(runtime.env, 'here')
 }
 
+// Redis can be down for the first request, so a failed start is left for the next one to retry.
+const whenReady = (runtime: Runtime) =>
+  (runtime.ready ??= initializeRuntime(runtime).catch((error) => {
+    runtime.ready = null
+    throw error
+  }))
+
 const refreshCounters = async (runtime: Runtime) => {
-  await runtime.ready
+  await whenReady(runtime)
   const previous = runtime.totals
   const fresh = await counters(runtime.env)
   runtime.totals = fresh
@@ -353,13 +360,13 @@ const getRuntime = (env: Env) => {
     sidSockets: new Map(),
     totals: { views: 0, uniques: 0, clicks: 0, npm: 0 },
     here: 0,
-    ready: Promise.resolve(),
+    ready: null,
     presence: Promise.resolve(),
     subscriber: null,
     subscribing: false,
     subscriberRetry: null,
   }
-  runtime.ready = initializeRuntime(runtime)
+  whenReady(runtime).catch(() => {})
   runtimes.set(env, runtime)
   void startSubscriber(runtime)
   setInterval(() => void refreshCounters(runtime).catch(() => {}), COUNTER_REFRESH_MS)
@@ -455,15 +462,16 @@ const identify = async (env: Env, vid: string, ipHash: string) => {
   return Number(you) || 0
 }
 
+// One script, so a dropped connection cannot leave a gate without an expiry. A gate already stuck that way gets one.
+const GATE_LUA = `
+if redis.call('SET', KEYS[1], 1, 'NX', 'EX', ARGV[1]) then return redis.call('INCR', KEYS[2]) end
+if redis.call('TTL', KEYS[1]) == -1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return false
+`
+
 const gatedIncr = async (env: Env, gate: string, counter: string, ttl: number) => {
-  const gateKey = key(env, gate)
-  const n = Number(await env.redis.send('INCR', [gateKey]))
-  if (n !== 1) return null
-  const [, total] = await Promise.all([
-    env.redis.send('EXPIRE', [gateKey, String(ttl)]),
-    env.redis.incr(key(env, counter)),
-  ] as const)
-  return total
+  const total = await env.redis.send('EVAL', [GATE_LUA, '2', key(env, gate), key(env, counter), String(ttl)])
+  return total === null ? null : Number(total)
 }
 
 const readBody = async (req: Request): Promise<Body> => {
@@ -473,7 +481,7 @@ const readBody = async (req: Request): Promise<Body> => {
 
 const hello = async (req: Request, env: Env, ctx: Ctx) => {
   const runtime = getRuntime(env)
-  await runtime.ready
+  await whenReady(runtime)
   const body = await readBody(req)
   const vid = body.vid ?? crypto.randomUUID()
   const sid = body.sid ?? crypto.randomUUID()
@@ -493,7 +501,7 @@ const hello = async (req: Request, env: Env, ctx: Ctx) => {
 
 const beat = async (req: Request, env: Env) => {
   const runtime = getRuntime(env)
-  await runtime.ready
+  await whenReady(runtime)
   const body = await readBody(req)
   if (!body.sid) return json({ error: 'sid required' }, 400)
   const here = await touchPresence(env, body.sid)
@@ -549,7 +557,7 @@ const bank = async (env: Env, ipHash: string, run: string, seq: number): Promise
 
 const click = async (req: Request, env: Env) => {
   const runtime = getRuntime(env)
-  await runtime.ready
+  await whenReady(runtime)
   const { run, seq, sid } = await readBody(req)
   const ipHash = await ipKey(req, env)
   const banking: Promise<Banked> = run && seq !== null
@@ -570,7 +578,7 @@ const click = async (req: Request, env: Env) => {
 
 const stats = async (env: Env) => {
   const runtime = getRuntime(env)
-  await runtime.ready
+  await whenReady(runtime)
   await zremrange(env, 'here', Date.now() - PRESENCE_MS)
   runtime.here = await zcard(env, 'here')
   return json(snapshot(runtime))
@@ -630,7 +638,7 @@ return redis.call('ZCARD', KEYS[1])
 `
 
 const refreshSocketPresence = async (runtime: Runtime) => {
-  await runtime.ready
+  await whenReady(runtime)
   const sids = [...runtime.sidSockets.keys()]
   const now = Date.now()
   const here = await runtime.env.redis.send('EVAL', [
@@ -659,7 +667,7 @@ const openSocket = (ws: Socket) => {
   data.runtime.sidSockets.set(data.sid, peers)
   if (!first) return
   data.runtime.presence = data.runtime.presence.then(async () => {
-    await data.runtime.ready
+    await whenReady(data.runtime)
     const here = await setSocketPresence(data.runtime, data.sid, true)
     data.runtime.here = here
     broadcast(data.runtime, snapshot(data.runtime))
@@ -683,7 +691,7 @@ const socketMessage = async (ws: Socket, message: string | Buffer) => {
   const run = idAt(parsed, 'run')
   const seq = countAt(parsed, 'seq')
   if (!run || seq === null) return
-  await data.runtime.ready
+  await whenReady(data.runtime)
   const result = await bank(data.runtime.env, data.ipHash, run, seq)
   mergeTotals(data.runtime, { clicks: result.clicks })
   const current = snapshot(data.runtime)
@@ -717,14 +725,15 @@ export default {
     if (url.pathname === '/live' && req.headers.get('upgrade') === 'websocket') {
       if (!mayConnect(req, env)) return json({ error: 'origin not allowed' }, 403)
       const runtime = getRuntime(env)
+      // Hashed before the cap is read: an await between the two would let a burst through together.
+      // Pinned at upgrade so a later handshake cannot inherit this budget key.
+      const ipHash = await ipKey(req, env)
       if (runtime.sockets.size >= SOCKET_MAX) return json({ error: 'too many listeners' }, 503)
       const identity = { sid: url.searchParams.get('sid'), vid: url.searchParams.get('vid') }
       const sid = idAt(identity, 'sid')
       // The vid is validated but not carried: only /hello mints an ordinal.
       if (!sid || !idAt(identity, 'vid')) return json({ error: 'identity required' }, 400)
-      // Pinned at upgrade so a later handshake cannot inherit this budget key.
-      const data = { runtime, sid, ipHash: await ipKey(req, env) }
-      if (ctx.upgrade(req, { data })) return
+      if (ctx.upgrade(req, { data: { runtime, sid, ipHash } })) return
     }
     if (url.pathname === '/hello' && req.method === 'POST') return hello(req, env, ctx)
     if (url.pathname === '/beat' && req.method === 'POST') return beat(req, env)

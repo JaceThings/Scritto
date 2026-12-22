@@ -12,14 +12,46 @@ const CLIP_OVERFLOW = /auto|scroll|hidden|clip/
 const clips = (style: CSSStyleDeclaration) =>
   CLIP_OVERFLOW.test(style.overflow) || CLIP_OVERFLOW.test(style.overflowX) || CLIP_OVERFLOW.test(style.overflowY)
 
+/** Overflow on the page's own scroller applies to the viewport, not to the box that asked for it. */
+const scrollsPage = (el: HTMLElement) =>
+  el === document.documentElement || (el === document.body && !clips(getComputedStyle(document.documentElement)))
+
+/** The box around this one, out through the shadow root it may stand in. */
+export const parentOf = (el: HTMLElement) =>
+  el.parentElement ?? ((el.getRootNode() as ShadowRoot).host as HTMLElement | undefined) ?? null
+
+// Rects come back in screen pixels and styles are written in the element's own, so under a scale or a zoom each rect
+// is brought back to the element's.
+let scale = 1
+
+export const scaleOf = (box: HTMLElement | null) => {
+  if (!box?.offsetWidth || !box.offsetHeight) return 1
+  const { width, height } = box.getBoundingClientRect()
+  // offsetWidth rounds, so a difference under a pixel is not a scale.
+  if (Math.abs(width - box.offsetWidth) < 1) return 1
+  const found = width / box.offsetWidth
+  // A rotation stretches the two sides differently and is not a scale either.
+  return Math.abs(height / box.offsetHeight - found) < found * 0.05 ? found : 1
+}
+
+export const measureAt = (next: number) => {
+  scale = next
+}
+
+const unscaled = (rect: DOMRect) =>
+  scale === 1 ? rect : new DOMRect(rect.x / scale, rect.y / scale, rect.width / scale, rect.height / scale)
+
+export const rectOf = (el: Element) => unscaled(el.getBoundingClientRect())
+export const rectsOf = (el: Element | Range) => [...el.getClientRects()].map(unscaled)
+
 export const visibleClip = (el: HTMLElement) => {
   let top = 0
   let left = 0
-  let bottom = window.innerHeight
-  let right = window.innerWidth
-  for (let node = el.parentElement; node; node = node.parentElement) {
-    if (!clips(getComputedStyle(node))) continue
-    const rect = node.getBoundingClientRect()
+  let bottom = window.innerHeight / scale
+  let right = window.innerWidth / scale
+  for (let node = parentOf(el); node; node = parentOf(node)) {
+    if (!clips(getComputedStyle(node)) || scrollsPage(node)) continue
+    const rect = rectOf(node)
     top = Math.max(top, rect.top)
     left = Math.max(left, rect.left)
     bottom = Math.min(bottom, rect.bottom)
@@ -29,22 +61,28 @@ export const visibleClip = (el: HTMLElement) => {
 }
 
 export const boundsOf = (el: HTMLElement) => {
-  for (let node = el.parentElement; node; node = node.parentElement) {
+  for (let node = parentOf(el); node; node = parentOf(node)) {
     const style = getComputedStyle(node)
     const paints =
       style.backgroundImage !== 'none' ||
       (style.backgroundColor !== 'rgba(0, 0, 0, 0)' && style.backgroundColor !== 'transparent')
     const bordered = parseFloat(style.borderLeftWidth) > 0 || parseFloat(style.borderRightWidth) > 0
-    if (clips(style) || paints || bordered) return node.getBoundingClientRect()
+    if (clips(style) || paints || bordered) return rectOf(node)
   }
-  return new DOMRect(0, 0, window.innerWidth, window.innerHeight)
+  return new DOMRect(0, 0, window.innerWidth / scale, window.innerHeight / scale)
 }
 
 export const isOnscreen = (el: HTMLElement) => {
+  // No frame runs in a background tab, so a roll started there never ends and its ghosts pile up.
+  if (document.hidden) return false
   const clip = visibleClip(el)
   if (clip.bottom <= clip.top || clip.right <= clip.left) return false
-  const rect = el.getBoundingClientRect()
-  return rect.bottom > clip.top && rect.top < clip.bottom && rect.right > clip.left && rect.left < clip.right
+  const rect = rectOf(el)
+  // An empty value has no width, so flush with an edge it only touches the clip.
+  const slack = rect.width ? 0 : 1
+  return (
+    rect.bottom > clip.top && rect.top < clip.bottom && rect.right + slack > clip.left && rect.left - slack < clip.right
+  )
 }
 
 export type Char = HTMLElement & { pooled?: boolean }
@@ -64,7 +102,6 @@ export const createChar = (text: string): Char => {
   const el = CHAR_POOL.pop()
   if (!el) return createEl('span', 'char', text)
   el.pooled = false
-  resetAnim(el)
   el.textContent = text
   return el
 }
@@ -72,9 +109,11 @@ export const createChar = (text: string): Char => {
 export const releaseChar = (el: Char) => {
   if (el.pooled) return
   el.pooled = true
+  // Chromium lists no animations on a detached node, so one released there may still hold a roll: it is not reused.
+  const clean = el.isConnected
   resetAnim(el)
   el.remove()
-  if (CHAR_POOL.length < CHAR_POOL_MAX) CHAR_POOL.push(el)
+  if (clean && CHAR_POOL.length < CHAR_POOL_MAX) CHAR_POOL.push(el)
 }
 
 const cancelAnim = (el: HTMLElement) => {
@@ -126,8 +165,8 @@ export const inkWords = (root: ShadowRoot, rtl: boolean, painted = false): InkWo
     const glyphs = all.filter((char) => char.textContent !== SPACE)
     const text = glyphs.map((glyph) => glyph.textContent).join('')
     const paint = glyphs.map((glyph) => (painted ? paintOf(glyph) : null))
-    const { left, top, width, height } = el.getBoundingClientRect()
-    const space = all.slice(glyphs.length).reduce((sum, char) => sum + char.getBoundingClientRect().width, 0)
+    const { left, top, width, height } = rectOf(el)
+    const space = all.slice(glyphs.length).reduce((sum, char) => sum + rectOf(char).width, 0)
     // A kept word is already sliding by now, and where it lands is what is asked for.
     const { transform } = getComputedStyle(el)
     const slid = painted || transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m41
@@ -151,8 +190,13 @@ export const onLines = (words: { box: { top: number; height: number } }[]) =>
 
 let clock: CSSNumberish | null = null
 
-export const startClock = () => {
-  clock = BROWSER ? document.timeline.currentTime : null
+// Firefox stops the page's clock while nothing moves. A roll pinned to one that far behind is over before it shows,
+// so it is left to start on the next frame.
+const STOPPED_MS = 50
+
+export const startClock = (now: number) => {
+  const time = BROWSER ? document.timeline.currentTime : null
+  clock = typeof time === 'number' && now - time > STOPPED_MS ? null : time
 }
 
 export const stopClock = () => {
@@ -236,7 +280,10 @@ const LETTER = /\p{L}/u
 
 const GROUP_WIDTH = 2
 
-const NUMBER = /[-\u2212]?\d[\d,_' \u00A0\u202F]*(?:\.\d+)?/g
+// A hyphen straight after a letter or a digit joins a date, a range or a code; it is not a minus sign. Two dots make a
+// version or an address, whose parts count one by one, and a comma and a space together part a list, not thousands.
+const NUMBER =
+  /(?:(?<![\p{L}\d])[-\u2212])?(?:\d(?:[,_' \u00A0\u202F]?\d)*(?:(?<!\.\d+)\.\d+(?!\.?\d))?|(?<!\d)\.\d+(?!\.?\d))/gu
 
 const numbersOf = (value: string) => {
   const out: number[] = []
@@ -331,10 +378,27 @@ const cubicBezierEase = (x1: number, y1: number, x2: number, y2: number) => {
   }
 }
 
+const SAMPLES = 64
+const curves = new Map<string, number[]>()
+
+/** Any easing the browser accepts, read off an animation that is never played. */
+const sampled = (easing: string) => {
+  let stops = curves.get(easing)
+  if (!stops) {
+    const effect = new KeyframeEffect(null, null, { duration: SAMPLES, easing, fill: 'both' })
+    const anim = new Animation(effect)
+    stops = Array.from({ length: SAMPLES + 1 }, (_, i) => {
+      anim.currentTime = i
+      return effect.getComputedTiming().progress ?? 1
+    })
+    curves.set(easing, stops)
+  }
+  return stops
+}
+
 export const crossingFraction = (easing: string, target: number) => {
-  if (!easing.startsWith('linear(') || !easing.endsWith(')')) return 1
-  const stops = easing.slice(7, -1).split(',').map(Number)
-  if (stops.length < 2 || stops.some(Number.isNaN)) return 1
+  const plain = easing.startsWith('linear(') && easing.endsWith(')') ? easing.slice(7, -1).split(',').map(Number) : []
+  const stops = plain.length < 2 || plain.some(Number.isNaN) ? sampled(easing) : plain
   for (let i = 1; i < stops.length; i++) {
     if (stops[i] >= target) {
       const lo = stops[i - 1]

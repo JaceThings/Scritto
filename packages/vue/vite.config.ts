@@ -20,12 +20,15 @@ export default defineConfig({
   ],
   build: {
     lib: {
-      entry: resolve(__dirname, 'src/index.ts'),
-      fileName: 'index',
+      entry: {
+        index: resolve(__dirname, 'src/index.ts'),
+        browser: resolve(__dirname, 'src/browser.ts'),
+      },
+      fileName: (_, name) => `${name}.js`,
       formats: ['es'],
     },
     rollupOptions: {
-      external: ['vue', '@scritto/core'],
+      external: ['vue', '@scritto/core', '@scritto/core/ssr.css'],
     },
   },
 });
