@@ -28,6 +28,8 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
+      "module": "./dist/index.js",
+      "node": "./dist/index.node.js",
       "import": "./dist/index.js"
     }
   },
