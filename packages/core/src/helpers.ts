@@ -356,10 +356,27 @@ const cubicBezierEase = (x1: number, y1: number, x2: number, y2: number) => {
   }
 }
 
+const SAMPLES = 64
+const curves = new Map<string, number[]>()
+
+/** Any easing the browser accepts, read off an animation that is never played. */
+const sampled = (easing: string) => {
+  let stops = curves.get(easing)
+  if (!stops) {
+    const effect = new KeyframeEffect(null, null, { duration: SAMPLES, easing, fill: 'both' })
+    const anim = new Animation(effect)
+    stops = Array.from({ length: SAMPLES + 1 }, (_, i) => {
+      anim.currentTime = i
+      return effect.getComputedTiming().progress ?? 1
+    })
+    curves.set(easing, stops)
+  }
+  return stops
+}
+
 export const crossingFraction = (easing: string, target: number) => {
-  if (!easing.startsWith('linear(') || !easing.endsWith(')')) return 1
-  const stops = easing.slice(7, -1).split(',').map(Number)
-  if (stops.length < 2 || stops.some(Number.isNaN)) return 1
+  const plain = easing.startsWith('linear(') && easing.endsWith(')') ? easing.slice(7, -1).split(',').map(Number) : []
+  const stops = plain.length < 2 || plain.some(Number.isNaN) ? sampled(easing) : plain
   for (let i = 1; i < stops.length; i++) {
     if (stops[i] >= target) {
       const lo = stops[i - 1]

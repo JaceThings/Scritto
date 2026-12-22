@@ -8,8 +8,9 @@
 // flow keeps its words whole and leaves svg, style and textarea alone, a
 // detached host never revives a pooled glyph, the value is named for screen
 // readers, a value inside another shadow root sees its clip, one whose
-// direction changes later follows it, a newline or tab draws as a space, and
-// each value has its own transition object. Run with `bun run check:regressions`.
+// direction changes later follows it, a newline or tab draws as a space, each
+// value has its own transition object, and a custom easing keeps old and new
+// ink apart. Run with `bun run check:regressions`.
 import { chromium, type Page } from 'playwright'
 
 const bundle = await Bun.build({
@@ -481,6 +482,48 @@ addCase('transition: each value has its own transition object', async (page) => 
     return [bDuration, freshDuration, anim?.effect.getTiming().duration]
   })
   return [got, [550, 550, 550]]
+})
+
+addCase('easing: a custom easing keeps old and new ink apart', async (page) => {
+  await load(page, '<scritto-text id="a"></scritto-text>')
+  const got = await page.evaluate(async () => {
+    const el = document.querySelector('#a') as any
+    const sample = async (easing: string) => {
+      el.setOptions({ respectMotionPreference: false, transition: { duration: 400, easing } })
+      el.value = '9'
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      el.update('8')
+      await 0
+      const anims = [...el.getAnimations(), ...el.shadowRoot.getAnimations()]
+      for (const anim of anims) {
+        anim.pause()
+        anim.currentTime = 150
+      }
+      const exit = el.shadowRoot.querySelector('.exits .char') as HTMLElement | null
+      const enter = [...el.shadowRoot.querySelectorAll('.section .char')].find(
+        (char: any) => char.textContent === '8',
+      ) as HTMLElement | null
+      const res = {
+        exit: Number(exit ? getComputedStyle(exit).opacity : 0),
+        enter: Number(enter ? getComputedStyle(enter).opacity : 0),
+      }
+      for (const anim of anims) anim.cancel()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      return res
+    }
+    const easeIn = await sample('ease-in')
+    const def = await sample(
+      'linear(0,.1052,.3155,.532,.7112,.8414,.9265,.9765,1.0023,1.013,1.0151,1.0133,1.01,1.0068,1.0041,1.0022,1.001,1)',
+    )
+    const round = (n: number) => Math.round(n * 100) / 100
+    return [
+      easeIn.exit > 0.1 && easeIn.enter > 0.1,
+      def.exit > 0.1 && def.enter > 0.1,
+      round(def.exit),
+      round(def.enter),
+    ]
+  })
+  return [got, [false, false, 0, 0.77]]
 })
 
 const browser = await chromium.launch()
