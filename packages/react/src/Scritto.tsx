@@ -4,6 +4,8 @@ import '@scritto/core';
 import { type ScrittoProps, type Scritto as ScrittoElement, BROWSER } from '@scritto/core';
 import { type HTMLAttributes, useLayoutEffect, useRef } from 'react';
 
+const escapeHtml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+
 type Props = ScrittoProps & HTMLAttributes<HTMLElement>;
 const Scritto = ({ value, trend = 0, transition, respectMotionPreference = true, bounce = false, edgeFade = 'auto', animated = true, ...rest }: Props) => {
   const ref = useRef<ScrittoElement>(null);
@@ -25,7 +27,7 @@ const Scritto = ({ value, trend = 0, transition, respectMotionPreference = true,
       aria-label={value + ''}
       {...rest}
       suppressHydrationWarning
-      dangerouslySetInnerHTML={{ __html: BROWSER ? '' : value }}
+      dangerouslySetInnerHTML={{ __html: BROWSER ? '' : escapeHtml(value + '') }}
     />
   );
 };
