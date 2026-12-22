@@ -665,6 +665,63 @@ addCase('flow: a roll gives back the inline styles the page put on a value', asy
   return [got, [['inline-block', '120px', '10px', 'center'], ['center', '10px', '1'], true, true]]
 })
 
+addCase('flow: a value that leaves a flow is not cleared by its old flow', async (page) => {
+  await load(
+    page,
+    '<scritto-flow id="A">Alpha <scritto-text id="H">1,234</scritto-text> and <scritto-text id="B">2</scritto-text> omega.</scritto-flow>' +
+      '<div id="place" style="width:400px"></div><scritto-text id="S">1,234</scritto-text>',
+  )
+  const got = await page.evaluate(async () => {
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    const H = document.querySelector('#H') as any
+    const B = document.querySelector('#B') as any
+    const S = document.querySelector('#S') as any
+    H.setOptions({ respectMotionPreference: false, transition: { duration: 200 } })
+    B.setOptions({ respectMotionPreference: false, transition: { duration: 200 } })
+    S.setOptions({ respectMotionPreference: false, transition: { duration: 800 } })
+    H.update('1,234,567')
+    await wait(900)
+    document.querySelector('#place')!.appendChild(H)
+    H.setOptions({ respectMotionPreference: false, transition: { duration: 800 } })
+    H.update('12')
+    S.update('12')
+    await wait(120)
+    B.update('22,222', false)
+    await wait(50)
+    const widthAnim = (el: any) => el.getAnimations().some((anim: Animation) => anim.id === 'scritto-width')
+    const at50 = [widthAnim(H), widthAnim(S)]
+    await wait(900)
+    return [...at50, H.getAttribute('style'), S.getAttribute('style')]
+  })
+  return [got, [true, true, '', '']]
+})
+
+addCase('flow: a value moved out mid-roll keeps its own roll', async (page) => {
+  await load(
+    page,
+    '<div style="width:400px"><scritto-flow id="f">Alpha <scritto-text id="h">1,234</scritto-text> omega.</scritto-flow></div>' +
+      '<div id="place" style="width:400px"></div><scritto-text id="twin">12</scritto-text>',
+  )
+  const got = await page.evaluate(async () => {
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    const h = document.querySelector('#h') as any
+    const twin = document.querySelector('#twin') as any
+    const started = performance.now()
+    h.setOptions({ respectMotionPreference: false, transition: { duration: 600 } })
+    h.update('1,234,567,890')
+    await wait(300)
+    document.querySelector('#place')!.appendChild(h)
+    h.setOptions({ respectMotionPreference: false, transition: { duration: 800 } })
+    h.update('12')
+    await wait(Math.max(0, 850 - (performance.now() - started)))
+    const stillRunning = h.getAnimations().some((anim: Animation) => anim.id === 'scritto-width')
+    await wait(1200)
+    const style = h.getAttribute('style')
+    return [stillRunning, style === '' || style === null, Math.abs(h.getBoundingClientRect().width - twin.getBoundingClientRect().width) < 0.5]
+  })
+  return [got, [true, true, true]]
+})
+
 const browser = await chromium.launch()
 let failed = 0
 for (const [name, run] of cases) {

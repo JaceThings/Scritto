@@ -313,7 +313,6 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     if (!this._pending.size) return
     this._gen += 1
     this._drop()
-    for (const prev of this._hosts) if (!this._pending.has(prev)) this._clearHost(prev)
     this._hosts = new Set(this._pending)
     this._resetWords()
     for (const [host, fade] of this._fromFade) {
@@ -528,10 +527,10 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     this._touched.length = 0
   }
 
-  private _clearHost(host: FlowHost | null) {
-    if (!host) return
+  private _clearHost(host: FlowHost) {
+    // A value that has left gave its styles back as it went, and what it wears now is its own.
+    if (host.closest('scritto-flow') !== this) return
     host._holdWrap?.(false)
-    for (const anim of host.getAnimations()) if (anim.id === WIDTH_ANIM) anim.cancel()
     host._giveBack?.()
     host._clearBand?.()
   }
@@ -558,6 +557,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     this._anims.length = 0
     for (const child of [...this._clip.children]) if (!this._leaving.has(child)) child.remove()
     for (const host of this._hosts) this._clearHost(host)
+    this._hosts.clear()
   }
 
   // A shared teardown would cancel every in-flight ghost when the first one ended.
@@ -752,7 +752,10 @@ class ScrittoFlow extends ServerSafeHTMLElement {
         { width: `${fromW + slack}px`, marginInlineEnd: `${toW - fromW - slack}px` },
         { width: `${toW + slack}px`, marginInlineEnd: `${-slack}px` },
       ],
-      () => this._clearHost(host),
+      () => {
+        anim.cancel()
+        this._clearHost(host)
+      },
     )
     anim.id = WIDTH_ANIM
     if (atEnd) this._holdToEnd(host, play, toW - fromW)
