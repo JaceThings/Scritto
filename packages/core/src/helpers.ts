@@ -20,14 +20,38 @@ const scrollsPage = (el: HTMLElement) =>
 export const parentOf = (el: HTMLElement) =>
   el.parentElement ?? ((el.getRootNode() as ShadowRoot).host as HTMLElement | undefined) ?? null
 
+// Rects come back in screen pixels and styles are written in the element's own, so under a scale or a zoom each rect
+// is brought back to the element's.
+let scale = 1
+
+export const scaleOf = (box: HTMLElement | null) => {
+  if (!box?.offsetWidth || !box.offsetHeight) return 1
+  const { width, height } = box.getBoundingClientRect()
+  // offsetWidth rounds, so a difference under a pixel is not a scale.
+  if (Math.abs(width - box.offsetWidth) < 1) return 1
+  const found = width / box.offsetWidth
+  // A rotation stretches the two sides differently and is not a scale either.
+  return Math.abs(height / box.offsetHeight - found) < found * 0.05 ? found : 1
+}
+
+export const measureAt = (next: number) => {
+  scale = next
+}
+
+const unscaled = (rect: DOMRect) =>
+  scale === 1 ? rect : new DOMRect(rect.x / scale, rect.y / scale, rect.width / scale, rect.height / scale)
+
+export const rectOf = (el: Element) => unscaled(el.getBoundingClientRect())
+export const rectsOf = (el: Element | Range) => [...el.getClientRects()].map(unscaled)
+
 export const visibleClip = (el: HTMLElement) => {
   let top = 0
   let left = 0
-  let bottom = window.innerHeight
-  let right = window.innerWidth
+  let bottom = window.innerHeight / scale
+  let right = window.innerWidth / scale
   for (let node = parentOf(el); node; node = parentOf(node)) {
     if (!clips(getComputedStyle(node)) || scrollsPage(node)) continue
-    const rect = node.getBoundingClientRect()
+    const rect = rectOf(node)
     top = Math.max(top, rect.top)
     left = Math.max(left, rect.left)
     bottom = Math.min(bottom, rect.bottom)
@@ -43,9 +67,9 @@ export const boundsOf = (el: HTMLElement) => {
       style.backgroundImage !== 'none' ||
       (style.backgroundColor !== 'rgba(0, 0, 0, 0)' && style.backgroundColor !== 'transparent')
     const bordered = parseFloat(style.borderLeftWidth) > 0 || parseFloat(style.borderRightWidth) > 0
-    if (clips(style) || paints || bordered) return node.getBoundingClientRect()
+    if (clips(style) || paints || bordered) return rectOf(node)
   }
-  return new DOMRect(0, 0, window.innerWidth, window.innerHeight)
+  return new DOMRect(0, 0, window.innerWidth / scale, window.innerHeight / scale)
 }
 
 export const isOnscreen = (el: HTMLElement) => {
@@ -53,7 +77,7 @@ export const isOnscreen = (el: HTMLElement) => {
   if (document.hidden) return false
   const clip = visibleClip(el)
   if (clip.bottom <= clip.top || clip.right <= clip.left) return false
-  const rect = el.getBoundingClientRect()
+  const rect = rectOf(el)
   // An empty value has no width, so flush with an edge it only touches the clip.
   const slack = rect.width ? 0 : 1
   return (
@@ -141,8 +165,8 @@ export const inkWords = (root: ShadowRoot, rtl: boolean, painted = false): InkWo
     const glyphs = all.filter((char) => char.textContent !== SPACE)
     const text = glyphs.map((glyph) => glyph.textContent).join('')
     const paint = glyphs.map((glyph) => (painted ? paintOf(glyph) : null))
-    const { left, top, width, height } = el.getBoundingClientRect()
-    const space = all.slice(glyphs.length).reduce((sum, char) => sum + char.getBoundingClientRect().width, 0)
+    const { left, top, width, height } = rectOf(el)
+    const space = all.slice(glyphs.length).reduce((sum, char) => sum + rectOf(char).width, 0)
     // A kept word is already sliding by now, and where it lands is what is asked for.
     const { transform } = getComputedStyle(el)
     const slid = painted || transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m41

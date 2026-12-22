@@ -722,6 +722,70 @@ addCase('flow: a value moved out mid-roll keeps its own roll', async (page) => {
   return [got, [true, true, true]]
 })
 
+addCase('scale: a value under a scale or a zoom opens to its own width', async (page) => {
+  await load(
+    page,
+    '<div style="width:520px"><scritto-text id="c">1</scritto-text></div>' +
+      '<div style="width:520px;transform:scale(0.5);transform-origin:0 0"><scritto-text id="s">1</scritto-text></div>' +
+      '<div style="width:520px;zoom:0.5"><scritto-text id="z">1</scritto-text></div>',
+  )
+  const got = await page.evaluate(async () => {
+    const edges = async (el: any) => {
+      el.setOptions({ respectMotionPreference: false, transition: { duration: 400 } })
+      el.update('1,234,567')
+      for (let i = 0; i < 4; i++) await Promise.resolve()
+      const anims = [...el.getAnimations(), ...el.shadowRoot.getAnimations()]
+      for (const anim of anims) anim.pause()
+      const seek = (pct: number) => {
+        for (const anim of anims) {
+          const duration = Number(anim.effect?.getComputedTiming().duration) || 0
+          anim.currentTime = duration * pct
+        }
+      }
+      seek(0.99)
+      const end = el.offsetWidth
+      seek(0.01)
+      return [el.offsetWidth, end]
+    }
+    const control = await edges(document.querySelector('#c'))
+    const scaled = await edges(document.querySelector('#s'))
+    const zoomed = await edges(document.querySelector('#z'))
+    const same = (a: number[], b: number[]) => a.every((v, i) => Math.abs(v - b[i]) <= 1)
+    return [same(control, scaled), same(control, zoomed)]
+  })
+  return [got, [true, true]]
+})
+
+addCase('scale: words after a value under a scale stay put when the roll ends', async (page) => {
+  await load(
+    page,
+    '<div style="width:300px;height:120px;overflow:hidden"><div style="width:520px;transform:scale(0.5);transform-origin:top left"><scritto-flow id="sflow">You have <scritto-text id="s">1</scritto-text> unread messages today.</scritto-flow></div></div>' +
+      '<div style="width:300px;height:120px;overflow:hidden"><div style="width:520px;zoom:0.5"><scritto-flow id="zflow">You have <scritto-text id="z">1</scritto-text> unread messages today.</scritto-flow></div></div>',
+  )
+  const got = await page.evaluate(async () => {
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    const start = async (flowId: string, hostId: string) => {
+      const flow = document.querySelector(flowId)!
+      const host = document.querySelector(hostId) as any
+      const word = [...flow.querySelectorAll<HTMLElement>('[data-word]')].find((w) => w.textContent === 'unread')!
+      host.setOptions({ respectMotionPreference: false, transition: { duration: 200 } })
+      host.update('1,234,567,890,123')
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      return { word, during: word.offsetLeft }
+    }
+    const scaled = await start('#sflow', '#s')
+    const zoomed = await start('#zflow', '#z')
+    await wait(700)
+    return [
+      Math.abs(scaled.word.offsetLeft - scaled.during) <= 1,
+      Math.abs(zoomed.word.offsetLeft - zoomed.during) <= 1,
+    ]
+  })
+  return [got, [true, true]]
+})
+
 const browser = await chromium.launch()
 let failed = 0
 for (const [name, run] of cases) {

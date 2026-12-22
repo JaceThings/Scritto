@@ -24,6 +24,11 @@ import {
   onClock,
   startClock,
   stopClock,
+  parentOf,
+  scaleOf,
+  measureAt,
+  rectOf,
+  rectsOf,
   type Char,
 } from './helpers'
 import {
@@ -112,7 +117,7 @@ const centerX = (rect: DOMRect) => (rect.left + rect.right) * 0.5
 const lineOf = (section: HTMLElement) => {
   let box: { left: number; right: number; top: number; bottom: number; height: number } | null = null
   for (let i = 0; i < section.children.length; i++) {
-    const r = section.children[i].getBoundingClientRect()
+    const r = rectOf(section.children[i])
     if (!r.width) continue
     if (!box) {
       box = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, height: r.height }
@@ -133,7 +138,7 @@ const startOf = (rect: DOMRect, rtl: boolean) => (rtl ? rect.right : rect.left)
 
 // offsetLeft rounds, so solve the untransformed box from its bounds: a glyph turns about its centre.
 const layoutStart = (el: HTMLElement, rtl: boolean) => {
-  const rect = el.getBoundingClientRect()
+  const rect = rectOf(el)
   const transform = getComputedStyle(el).transform
   if (transform === 'none') return startOf(rect, rtl)
   const m = new DOMMatrixReadOnly(transform)
@@ -248,6 +253,7 @@ class Scritto extends ServerSafeHTMLElement {
   private _internals = this.attachInternals()
   private _readyPlan: Plan | null = null
   private _anims: Animation[] = []
+  private _scale = 1
 
   public transition: Transition = { ...DEFAULT_TRANSITION }
   public trend: Trend = 0
@@ -338,13 +344,15 @@ class Scritto extends ServerSafeHTMLElement {
   }
 
   _prepareAnimated() {
+    this._scale = scaleOf(parentOf(this))
+    measureAt(this._scale)
     this._isRTL = getComputedStyle(this).direction === 'rtl'
     this._room = this._roomAtRest()
     this._readyPlan = this._buildPlan()
   }
 
   private _roomAtRest() {
-    const box = this.getBoundingClientRect()
+    const box = rectOf(this)
     const bounds = boundsOf(this)
     const beside = this._besideOnLine(box, Math.max(box.width, bounds.width - box.width))
     const before = box.left - bounds.left
@@ -375,22 +383,23 @@ class Scritto extends ServerSafeHTMLElement {
     const plan = this._readyPlan
     this._readyPlan = null
     if (!plan) return
+    measureAt(this._scale)
     // Where the last ride had carried its ink is already read; the new plan places everything afresh.
     for (const ride of this._rides) ride.cancel()
     this._rides.length = 0
     let reached: number | null = null
     if (this._widthAnims.length && this._widthTo !== null && Math.abs(this._naturalWidth() - this._widthTo) >= 0.5) {
-      reached = this.getBoundingClientRect().width - edgeSlackPx(this)
+      reached = rectOf(this).width - edgeSlackPx(this)
       for (let i = 0; i < this._widthAnims.length; i++) this._widthAnims[i].cancel()
       this._widthAnims.length = 0
       this._clearWidth()
     }
-    const newPrefix = this._prefix.getBoundingClientRect()
-    const newSuffix = this._suffix.getBoundingClientRect()
-    const prefixAnchor = plan.prefixCount ? this._chars[0].getBoundingClientRect() : null
-    const suffixAnchor = plan.suffixCount ? this._chars[plan.midEnd].getBoundingClientRect() : null
+    const newPrefix = rectOf(this._prefix)
+    const newSuffix = rectOf(this._suffix)
+    const prefixAnchor = plan.prefixCount ? rectOf(this._chars[0]) : null
+    const suffixAnchor = plan.suffixCount ? rectOf(this._chars[plan.midEnd]) : null
     const edge = startOf(newPrefix, this._isRTL)
-    const box = this.getBoundingClientRect()
+    const box = rectOf(this)
     const toW = box.width
     this._toReach = Math.max(toW, this._inkReach())
     const exits = plan.exitGlyphs.concat(plan.tailGlyphs)
@@ -553,7 +562,7 @@ class Scritto extends ServerSafeHTMLElement {
       const fromLeft = run.left + dx
       const fromRight = run.right + dx
       for (const [group] of this._exitingChars) {
-        const g = group.getBoundingClientRect()
+        const g = rectOf(group)
         if (Math.min(g.bottom, run.bottom) - Math.max(g.top, run.top) <= Math.min(g.height, run.height) * 0.5) continue
         const centre = centerX(g)
         const left = dx > 0
@@ -593,14 +602,14 @@ class Scritto extends ServerSafeHTMLElement {
   _readBand() {
     this._bandHold = []
     if (this.getAttribute('data-shrink-clip') !== '' || !this._exitingChars.length) return
-    const box = this.getBoundingClientRect()
+    const box = rectOf(this)
     const slack = parseFloat(this.style.getPropertyValue(FLOW_SLACK_VAR)) || 0
     const fade = parseFloat(getComputedStyle(this).getPropertyValue(FLOW_FADE_VAR)) || 0
     const end = this._isRTL ? box.left + slack : box.right - slack
     const pad = blockSlackPx(this)
     for (const [group] of this._exitingChars) {
       if (group.hasAttribute('data-wipe')) continue
-      const r = group.getBoundingClientRect()
+      const r = rectOf(group)
       const at = this._isRTL ? r.right + pad - end : end - r.left + pad
       const held = Number(group.dataset.band ?? Infinity)
       this._bandHold.push({ group, at: Math.min(at, held), fade })
@@ -628,10 +637,10 @@ class Scritto extends ServerSafeHTMLElement {
   }
 
   _inkReach() {
-    const box = this.getBoundingClientRect()
+    const box = rectOf(this)
     let reach = 0
     for (const section of this._sections) {
-      const r = section.getBoundingClientRect()
+      const r = rectOf(section)
       if (!r.width) continue
       reach = Math.max(reach, this._isRTL ? box.right - r.left : r.right - box.left)
     }
@@ -678,7 +687,7 @@ class Scritto extends ServerSafeHTMLElement {
 
   private _glyphsOf(nodes: HTMLElement[], from: number): Glyph[] {
     return nodes.map((el) => {
-      const rect = el.getBoundingClientRect()
+      const rect = rectOf(el)
       const start = startOf(rect, this._isRTL)
       return { offset: Math.abs(start - from), width: rect.width, left: start, top: rect.top, height: rect.height }
     })
@@ -730,7 +739,7 @@ class Scritto extends ServerSafeHTMLElement {
       return
     }
     if (Math.abs(toW - fromW) < 0.5) return
-    const box = this.getBoundingClientRect()
+    const box = rectOf(this)
     const css = getComputedStyle(this)
     if (css.display === 'inline') {
       const top = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.borderTopWidth) || 0)
@@ -753,7 +762,7 @@ class Scritto extends ServerSafeHTMLElement {
     this._widthTo = toW
     this._widthTiming = timing
     this._widthTravel = envelope ? envelope.map((w) => (w - toW) / (fromW - toW)) : null
-    const start = this.getBoundingClientRect()
+    const start = rectOf(this)
     const rtl = this._isRTL
     const startEdge = rtl ? start.right : start.left
     const endEdge = rtl ? start.left + slack : start.right - slack
@@ -845,7 +854,7 @@ class Scritto extends ServerSafeHTMLElement {
   private _naturalWidth() {
     const css = getComputedStyle(this)
     let content = 0
-    for (const section of this._sections) content += section.getBoundingClientRect().width
+    for (const section of this._sections) content += rectOf(section).width
     return (
       content +
       (parseFloat(css.paddingInlineStart) || 0) +
@@ -871,7 +880,7 @@ class Scritto extends ServerSafeHTMLElement {
     const beside = { start: false, end: false }
     const range = document.createRange()
     range.selectNodeContents(block ?? this.getRootNode())
-    const rects = range.getClientRects()
+    const rects = rectsOf(range)
     for (let i = 0; i < rects.length; i++) {
       const r = rects[i]
       if (r.width === 0) continue
@@ -937,7 +946,7 @@ class Scritto extends ServerSafeHTMLElement {
     const trend = this.trend || trendOf(this._prevValue, this._value)
 
     // The first fragment, not the union: offsetLeft is measured from where the first line starts.
-    const boxOf = (el: HTMLElement) => el.getClientRects()[0] ?? el.getBoundingClientRect()
+    const boxOf = (el: HTMLElement) => rectsOf(el)[0] ?? rectOf(el)
     const oldPrefix = boxOf(this._prefix)
     const oldSuffixRect = boxOf(this._suffix)
     const midRect = boxOf(this._middle)
@@ -957,13 +966,13 @@ class Scritto extends ServerSafeHTMLElement {
     const { prefixCount, suffixCount, oldSuffix, midEnd, exitingTail, next } = layout
     const prefixAnchor = prefixCount ? this._chars[0] : null
     const runAnchor = suffixCount ? this._chars[oldSuffix] : null
-    const prefixAnchorRect = prefixAnchor?.getBoundingClientRect()
-    const runAnchorRect = runAnchor?.getBoundingClientRect()
+    const prefixAnchorRect = prefixAnchor ? rectOf(prefixAnchor) : null
+    const runAnchorRect = runAnchor ? rectOf(runAnchor) : null
     const fromEdge = startOf(oldPrefix, this._isRTL)
     return {
       ...layout,
       wraps: this._wraps(),
-      fromW: this.getBoundingClientRect().width,
+      fromW: rectOf(this).width,
       fromEdge,
       enters: next.slice(prefixCount, midEnd).concat(next.slice(midEnd + suffixCount)),
       trend,
