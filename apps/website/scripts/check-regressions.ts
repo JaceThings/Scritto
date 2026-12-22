@@ -5,8 +5,9 @@
 // by number, page overflow does not clip animation, an empty value flush with
 // the edge rolls in, a background tab piles up no ghosts, a roll runs in full
 // when the page clock has stopped, re-centred rides clear on landing, a moved
-// flow keeps its words whole and leaves svg, style and textarea alone, and a
-// detached host never revives a pooled glyph. Run with `bun run check:regressions`.
+// flow keeps its words whole and leaves svg, style and textarea alone, a
+// detached host never revives a pooled glyph, and the value is named for screen
+// readers. Run with `bun run check:regressions`.
 import { chromium, type Page } from 'playwright'
 
 const bundle = await Bun.build({
@@ -292,6 +293,36 @@ addCase('detach: a pooled glyph never brings an old roll back', async (page) => 
     ]
   })
   return [got, [0, true]]
+})
+
+addCase('a11y: the value is named for screen readers', async (page) => {
+  await load(
+    page,
+    '<scritto-text id="a">1,204</scritto-text><scritto-text id="w" role="text" aria-label="x">1,204</scritto-text>',
+  )
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  const client = await page.context().newCDPSession(page)
+  const { root } = await client.send('DOM.getDocument', { depth: -1, pierce: true })
+  const axOf = async (selector: string) => {
+    const { nodes } = await client.send('Accessibility.getFullAXTree')
+    const { nodeId } = await client.send('DOM.querySelector', { nodeId: root.nodeId, selector })
+    const { node } = await client.send('DOM.describeNode', { nodeId })
+    const ax = nodes.find((entry: any) => entry.backendDOMNodeId === node.backendNodeId)
+    return { name: ax?.name?.value, role: ax?.role?.value }
+  }
+  const before = await axOf('#a')
+  await page.evaluate(() => {
+    ;(document.querySelector('#a') as any).update('1,305')
+    ;(document.querySelector('#w') as any).update('1,305')
+  })
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  const after = await axOf('#a')
+  const author = await axOf('#w')
+  await client.detach()
+  return [
+    [before.name, after.name, author.name, author.role !== 'image'],
+    ['1,204', '1,305', 'x', true],
+  ]
 })
 
 const browser = await chromium.launch()

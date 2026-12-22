@@ -244,6 +244,8 @@ class Scritto extends ServerSafeHTMLElement {
   private _value = ''
   private _prevValue = ''
   private _plain = document.createTextNode('')
+  // Only hidden glyphs are drawn, so the value is named here. A role or label on the tag still wins.
+  private _internals = this.attachInternals()
   private _readyPlan: Plan | null = null
   private _anims: Animation[] = []
 
@@ -255,6 +257,7 @@ class Scritto extends ServerSafeHTMLElement {
 
   constructor() {
     super()
+    this._internals.role = 'img'
     const shadow = this.attachShadow({ mode: 'open' })
     if (styleSheet) shadow.adoptedStyleSheets = [styleSheet]
     this._exits.toggleAttribute('inert', true)
@@ -266,7 +269,7 @@ class Scritto extends ServerSafeHTMLElement {
     // Not in the constructor: adding children there makes createElement() fail.
     if (this._plain.parentNode !== this) {
       // Server-rendered or cloned, text already in the tag is the starting value.
-      if (!this._value) this._value = this._plain.nodeValue = (this.textContent ?? '').trim()
+      if (!this._value) this._setText((this.textContent ?? '').trim())
       this.replaceChildren(this._plain)
     }
     this._isRTL = getComputedStyle(this).direction === 'rtl'
@@ -286,13 +289,16 @@ class Scritto extends ServerSafeHTMLElement {
     this.update(v, false)
   }
 
+  private _setText(text: string) {
+    this._value = this._plain.nodeValue = this._internals.ariaLabel = text
+  }
+
   update(v: Value, withAnimation = true) {
     v = v + ''
     if (v === this._value) return
     // Several updates in one tick roll once, from the value still on show.
     if (!pending.has(this)) this._prevValue = this._value
-    this._value = v
-    this._plain.nodeValue = v
+    this._setText(v)
     const animate =
       withAnimation && !(this.respectMotionPreference && isReducedMotion()) && isOnscreen(this)
     if (!animate) {
