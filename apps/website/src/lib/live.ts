@@ -156,10 +156,18 @@ export const connectLive = (onStats: (stats: Stats) => void) => {
   // is usually in hand by the time the readout mounts.
   const early = window.scrittoHello?.then((res) => reply('/hello', res))
   window.scrittoHello = undefined
-  const hello = early ?? send('/hello')
-  hello.then((stats) => apply(stats, 'hello')).catch(() => {})
+  let greeted = false
+  const greet = (hello: Promise<Reply>) =>
+    hello
+      .then((stats) => {
+        greeted = true
+        apply(stats, 'hello')
+      })
+      .catch(() => {})
+  void greet(early ? early.catch(() => send('/hello')) : send('/hello'))
 
   const beat = window.setInterval(() => {
+    if (!greeted) void greet(send('/hello'))
     if (socket?.readyState === WebSocket.OPEN) return
     send('/beat').then((stats) => apply(stats)).catch(() => {})
   }, 15_000)
