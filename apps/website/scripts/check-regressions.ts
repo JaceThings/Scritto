@@ -170,6 +170,23 @@ addCase('onscreen: empty value at x=0', async (page) => {
   return [got, true]
 })
 
+addCase('background: an update in a hidden tab sets the value without a roll', async (page) => {
+  await load(page, '<scritto-text id="a"></scritto-text>')
+  const got = await page.evaluate(async () => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+    const el = document.querySelector('#a') as any
+    el.value = '1'
+    let animate: any
+    el.addEventListener('scrittochange', (event: any) => {
+      animate = event.detail.animate
+    })
+    el.update('2')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return [animate, el.value, el.shadowRoot.querySelector('.exits').children.length]
+  })
+  return [got, [false, '2', 0]]
+})
+
 addCase('interrupt: a same-tick there-and-back leaves the roll running', async (page) => {
   await load(page, '<scritto-text id="a"></scritto-text>')
   const got = await page.evaluate(async () => {
