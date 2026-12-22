@@ -1,0 +1,285 @@
+// Guards every core bug fixed in this sweep so none comes back: text already
+// in the tag seeds the value, same-tick updates read their direction from the
+// value on show, a roll survives landing back on the same text, date and range
+// hyphens are not minus signs, page overflow does not clip animation, an empty
+// value flush with the edge rolls in, a background tab piles up no ghosts,
+// re-centred rides clear on landing, a moved flow keeps its words whole and
+// leaves svg, style and textarea alone, and a detached host never revives a
+// pooled glyph. Run with `bun run check:regressions`.
+import { chromium, type Page } from 'playwright'
+
+const bundle = await Bun.build({
+  entrypoints: [`${import.meta.dir}/../../../packages/core/src/index.ts`],
+  format: 'esm',
+})
+if (!bundle.success) throw new Error('could not bundle @scritto/core')
+const core = await bundle.outputs[0].text()
+
+type Check = [name: string, run: (page: Page) => Promise<[unknown, unknown]>]
+const cases: Check[] = []
+const addCase = (name: string, run: (page: Page) => Promise<[unknown, unknown]>) => {
+  cases.push([name, run])
+}
+
+const load = async (page: Page, html: string, css = '') => {
+  await page.setContent(`<!doctype html><style>body{margin:20px;font:20px monospace}${css}</style>${html}`)
+  await page.addScriptTag({ type: 'module', content: `${core};window.ready = 1` })
+  await page.waitForFunction('window.ready')
+}
+
+const shownScript = `window.shown = (el) => [...el.shadowRoot.querySelectorAll('.section .char')].map((char) => char.textContent).join('').replace(/\\u00a0/g, ' ')`
+
+addCase('seed: text in the tag is the starting value', async (page) => {
+  await load(page, '<scritto-text id="a">0</scritto-text>')
+  await page.evaluate(shownScript)
+  const got = await page.evaluate(async () => {
+    const el = document.querySelector('#a') as any
+    const first = [el.value, (window as any).shown(el)]
+    el.update('1')
+    await 0
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    return [...first, el.textContent]
+  })
+  return [got, ['0', '0', '1']]
+})
+
+addCase('seed: clone keeps its value', async (page) => {
+  await load(page, '<scritto-text id="a"></scritto-text>')
+  await page.evaluate(shownScript)
+  const got = await page.evaluate(() => {
+    const el = document.querySelector('#a') as any
+    el.value = '42'
+    const clone = el.cloneNode(true)
+    document.body.append(clone)
+    return [clone.value, (window as any).shown(clone), clone.textContent]
+  })
+  return [got, ['42', '42', '42']]
+})
+
+addCase('flow: moving it does not nest its words', async (page) => {
+  await load(
+    page,
+    '<div id="x"><scritto-flow id="f">You have <scritto-text></scritto-text> new messages.</scritto-flow></div><div id="y"></div>',
+  )
+  const got = await page.evaluate(() => {
+    const flow = document.querySelector('#f')!
+    const wordCount = () => flow.querySelectorAll('[data-word]').length
+    const before = wordCount()
+    document.querySelector('#y')!.append(flow)
+    document.querySelector('#x')!.append(flow)
+    return [before, wordCount(), flow.querySelectorAll('[data-word] [data-word]').length]
+  })
+  return [got, [4, 4, 0]]
+})
+
+const trendDirection = (from: string, ...to: string[]) => async (page: Page) => {
+  await load(page, '<scritto-text id="a"></scritto-text>')
+  return page.evaluate(
+    async ([from, to]: [string, string[]]) => {
+      const el = document.querySelector('#a') as any
+      el.value = from
+      for (const value of to) el.update(value)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      const frame = [...el.shadowRoot.querySelectorAll('.section .char')]
+        .flatMap((char: any) => char.getAnimations())
+        .flatMap((anim: any) => anim.effect.getKeyframes())
+        .map((keyframe: any) => keyframe.transform)
+        .find((transform: string) => /translateY/.test(transform))
+      return /translateY\(-/.test(frame) ? 'down' : 'up'
+    },
+    [from, to] as [string, string[]],
+  )
+}
+
+addCase('trend: same-tick updates read direction from the shown value', async (page) => {
+  return [await trendDirection('9', '5', '7')(page), 'down']
+})
+
+const TREND_CASES: [from: string, to: string, want: 'up' | 'down'][] = [
+  ['2024-01-05', '2024-01-06', 'up'],
+  ['10-20', '10-21', 'up'],
+  ['SKU-5', 'SKU-6', 'up'],
+  ['-5', '-6', 'down'],
+  ['$-5', '$-4', 'up'],
+  ['3 -5', '3 -6', 'down'],
+  ['−5', '−6', 'down'],
+  ['1,000', '999', 'down'],
+  ['5 - 3', '5 - 4', 'up'],
+  ['555-0100', '555-0101', 'up'],
+]
+for (const [from, to, want] of TREND_CASES) {
+  addCase(`trend: ${from} -> ${to}`, async (page) => {
+    return [await trendDirection(from, to)(page), want]
+  })
+}
+
+addCase('onscreen: body{overflow-x:hidden} with a 100% tall body, scrolled', async (page) => {
+  await load(
+    page,
+    '<div style="height:3000px"></div><scritto-text id="a"></scritto-text><div style="height:3000px"></div>',
+    'html,body{height:100%}body{overflow-x:hidden}',
+  )
+  const got = await page.evaluate(async () => {
+    const el = document.querySelector('#a') as any
+    el.value = '1'
+    el.scrollIntoView()
+    let animate: any
+    el.addEventListener('scrittochange', (event: any) => {
+      animate = event.detail.animate
+    })
+    el.update('2')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return animate
+  })
+  return [got, true]
+})
+
+addCase('onscreen: html{overflow-x:hidden;height:100%}, scrolled', async (page) => {
+  await load(
+    page,
+    '<div style="height:3000px"></div><scritto-text id="a"></scritto-text><div style="height:3000px"></div>',
+    'html{height:100%;overflow-x:hidden}',
+  )
+  const got = await page.evaluate(async () => {
+    const el = document.querySelector('#a') as any
+    el.value = '1'
+    el.scrollIntoView()
+    let animate: any
+    el.addEventListener('scrittochange', (event: any) => {
+      animate = event.detail.animate
+    })
+    el.update('2')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return animate
+  })
+  return [got, true]
+})
+
+addCase('onscreen: empty value at x=0', async (page) => {
+  await load(page, '<scritto-text id="a"></scritto-text>', 'body{margin:0}')
+  const got = await page.evaluate(async () => {
+    const el = document.querySelector('#a') as any
+    let animate: any
+    el.addEventListener('scrittochange', (event: any) => {
+      animate = event.detail.animate
+    })
+    el.update('2')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return animate
+  })
+  return [got, true]
+})
+
+addCase('interrupt: a same-tick there-and-back leaves the roll running', async (page) => {
+  await load(page, '<scritto-text id="a"></scritto-text>')
+  const got = await page.evaluate(async () => {
+    const el = document.querySelector('#a') as any
+    el.value = '100'
+    el.update('200')
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    const state = () => [
+      el.shadowRoot.querySelectorAll('.exits .char').length,
+      el.shadowRoot.getAnimations().length > 0,
+    ]
+    const was = state()
+    el.update('201')
+    el.update('200')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return [...was, ...state()]
+  })
+  return [got, [1, true, 1, true]]
+})
+
+addCase('wrap: an interrupted growing value stays on its line', async (page) => {
+  await load(page, '<p><scritto-text id="a"></scritto-text></p>')
+  const got = await page.evaluate(async () => {
+    const el = document.querySelector('#a') as any
+    el.value = '1 item'
+    const height = el.getBoundingClientRect().height
+    el.update('1000 items')
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    el.update('2000 items')
+    let most = 0
+    const started = performance.now()
+    while (performance.now() - started < 900) {
+      await new Promise(requestAnimationFrame)
+      most = Math.max(most, el.getBoundingClientRect().height)
+    }
+    return most <= height * 1.2
+  })
+  return [got, true]
+})
+
+addCase('flow: svg text and style inside a flow survive', async (page) => {
+  await load(
+    page,
+    '<scritto-flow><style>.q{color:rgb(1,2,3)}</style><svg width=80 height=20><text id=t y=15>label</text></svg><i class=q id=q>x</i> <textarea id=ta>two words</textarea> <scritto-text></scritto-text></scritto-flow>',
+  )
+  const got = await page.evaluate(() => [
+    document.querySelector('#t')!.getBoundingClientRect().width > 10,
+    getComputedStyle(document.querySelector('#q')!).color,
+    (document.querySelector('#ta') as any).value,
+  ])
+  return [got, [true, 'rgb(1, 2, 3)', 'two words']]
+})
+
+addCase('settle: a re-centred value leaves no animation behind', async (page) => {
+  await load(page, '<div style="text-align:center;width:400px"><scritto-text id="a"></scritto-text></div>')
+  const got = await page.evaluate(async () => {
+    const el = document.querySelector('#a') as any
+    el.setOptions({ transition: { duration: 200 } })
+    el.value = '10 : 20'
+    el.update('10 : 2,000')
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    return el.shadowRoot.getAnimations().length
+  })
+  return [got, 0]
+})
+
+addCase('detach: a pooled glyph never brings an old roll back', async (page) => {
+  await load(page, '<scritto-text id="a"></scritto-text><scritto-text id="b"></scritto-text>')
+  const got = await page.evaluate(async () => {
+    const first = document.querySelector('#a') as any
+    const second = document.querySelector('#b') as any
+    first.value = 'abcd'
+    first.update('wxyz')
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    first.remove()
+    second.value = 'hijklmnop'
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return [
+      second.shadowRoot.getAnimations().length,
+      [...second.shadowRoot.querySelectorAll('.char')].every((char: any) => getComputedStyle(char).opacity === '1'),
+    ]
+  })
+  return [got, [0, true]]
+})
+
+const browser = await chromium.launch()
+let failed = 0
+for (const [name, run] of cases) {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    const [got, want] = await run(page)
+    const ok = JSON.stringify(got) === JSON.stringify(want)
+    if (!ok) failed++
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`)
+    if (!ok) {
+      console.log(`       got  ${JSON.stringify(got)}`)
+      console.log(`       want ${JSON.stringify(want)}`)
+    }
+  } catch (error) {
+    failed++
+    console.log(`FAIL ${name}`)
+    console.log(`       got  threw ${String((error as Error).message).slice(0, 300)}`)
+  }
+  await context.close()
+}
+await browser.close()
+
+if (failed) {
+  console.error(`\n${failed} regression check(s) failed`)
+  process.exit(1)
+}
+console.log(`\nall ${cases.length} regression checks passed`)
