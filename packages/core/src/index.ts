@@ -849,9 +849,8 @@ class Scritto extends ServerSafeHTMLElement {
     let block: HTMLElement | null = this.parentElement
     while (block && /^(inline|table)/.test(getComputedStyle(block).display)) block = block.parentElement
     const beside = { start: false, end: false }
-    if (!block) return beside
     const range = document.createRange()
-    range.selectNodeContents(block)
+    range.selectNodeContents(block ?? this.getRootNode())
     const rects = range.getClientRects()
     for (let i = 0; i < rects.length; i++) {
       const r = rects[i]

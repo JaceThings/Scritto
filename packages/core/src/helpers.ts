@@ -16,12 +16,16 @@ const clips = (style: CSSStyleDeclaration) =>
 const scrollsPage = (el: HTMLElement) =>
   el === document.documentElement || (el === document.body && !clips(getComputedStyle(document.documentElement)))
 
+/** The box around this one, out through the shadow root it may stand in. */
+export const parentOf = (el: HTMLElement) =>
+  el.parentElement ?? ((el.getRootNode() as ShadowRoot).host as HTMLElement | undefined) ?? null
+
 export const visibleClip = (el: HTMLElement) => {
   let top = 0
   let left = 0
   let bottom = window.innerHeight
   let right = window.innerWidth
-  for (let node = el.parentElement; node; node = node.parentElement) {
+  for (let node = parentOf(el); node; node = parentOf(node)) {
     if (!clips(getComputedStyle(node)) || scrollsPage(node)) continue
     const rect = node.getBoundingClientRect()
     top = Math.max(top, rect.top)
@@ -33,7 +37,7 @@ export const visibleClip = (el: HTMLElement) => {
 }
 
 export const boundsOf = (el: HTMLElement) => {
-  for (let node = el.parentElement; node; node = node.parentElement) {
+  for (let node = parentOf(el); node; node = parentOf(node)) {
     const style = getComputedStyle(node)
     const paints =
       style.backgroundImage !== 'none' ||

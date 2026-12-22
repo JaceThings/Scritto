@@ -6,8 +6,9 @@
 // the edge rolls in, a background tab piles up no ghosts, a roll runs in full
 // when the page clock has stopped, re-centred rides clear on landing, a moved
 // flow keeps its words whole and leaves svg, style and textarea alone, a
-// detached host never revives a pooled glyph, and the value is named for screen
-// readers. Run with `bun run check:regressions`.
+// detached host never revives a pooled glyph, the value is named for screen
+// readers, and a value inside another shadow root sees its clip. Run with
+// `bun run check:regressions`.
 import { chromium, type Page } from 'playwright'
 
 const bundle = await Bun.build({
@@ -323,6 +324,68 @@ addCase('a11y: the value is named for screen readers', async (page) => {
     [before.name, after.name, author.name, author.role !== 'image'],
     ['1,204', '1,305', 'x', true],
   ]
+})
+
+addCase('shadow: a value inside another shadow root sees the box that clips it', async (page) => {
+  await load(
+    page,
+    '<div id="light" style="width:150px;overflow:hidden"></div><div id="shadow" style="width:150px;overflow:hidden"></div>',
+  )
+  const clip = await page.evaluate(async () => {
+    const mk = (host: HTMLElement, inShadow: boolean) => {
+      const el = document.createElement('scritto-text') as any
+      if (inShadow) host.attachShadow({ mode: 'open' }).append(el)
+      else host.append(el)
+      el.setOptions({ respectMotionPreference: false, transition: { duration: 400 } })
+      el.value = '1234567890'
+      return el
+    }
+    const a = mk(document.querySelector('#light') as HTMLElement, false)
+    const b = mk(document.querySelector('#shadow') as HTMLElement, true)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    const seen = { light: new Set<string>(), shadow: new Set<string>() }
+    a.update('1')
+    b.update('1')
+    const started = performance.now()
+    while (performance.now() - started < 350) {
+      await new Promise(requestAnimationFrame)
+      seen.light.add(a.getAttribute('data-shrink-clip') ?? 'none')
+      seen.shadow.add(b.getAttribute('data-shrink-clip') ?? 'none')
+    }
+    return [seen.light.has('end'), seen.shadow.has('end')]
+  })
+  await page.setContent('')
+  await load(
+    page,
+    '<div id="light" style="height:40px;overflow:hidden;position:relative"></div><div id="shadow" style="height:40px;overflow:hidden;position:relative"></div>',
+  )
+  const offscreen = await page.evaluate(async () => {
+    const mk = (host: HTMLElement, inShadow: boolean) => {
+      const el = document.createElement('scritto-text') as any
+      el.style.position = 'absolute'
+      el.style.top = '300px'
+      if (inShadow) host.attachShadow({ mode: 'open' }).append(el)
+      else host.append(el)
+      el.setOptions({ respectMotionPreference: false, transition: { duration: 400 } })
+      el.value = '1'
+      return el
+    }
+    const a = mk(document.querySelector('#light') as HTMLElement, false)
+    const b = mk(document.querySelector('#shadow') as HTMLElement, true)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    const seen: any = {}
+    a.addEventListener('scrittochange', (event: any) => {
+      seen.light = event.detail.animate
+    })
+    b.addEventListener('scrittochange', (event: any) => {
+      seen.shadow = event.detail.animate
+    })
+    a.update('2')
+    b.update('2')
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    return [seen.light, seen.shadow]
+  })
+  return [[...clip, ...offscreen], [true, true, false, false]]
 })
 
 const browser = await chromium.launch()
