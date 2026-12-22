@@ -55,16 +55,6 @@
   outline: none;
 }
 
-[data-focus-ring]:focus,
-[data-focus-ring]:focus-visible {
-  outline: none;
-}
-
-.footer-link:focus,
-.footer-link:focus-visible {
-  outline: none;
-}
-
 .copy-stage {
   position: relative;
   display: block;

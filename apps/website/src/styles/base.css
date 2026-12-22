@@ -168,3 +168,13 @@ scritto-text.live {
     transition: none;
   }
 }
+
+[data-focus-ring]:focus,
+[data-focus-ring]:focus-visible {
+  outline: none;
+}
+
+.footer-link:focus,
+.footer-link:focus-visible {
+  outline: none;
+}
