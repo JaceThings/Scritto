@@ -238,7 +238,7 @@ class Scritto extends ServerSafeHTMLElement {
   } | null = null
   private _bandHold: { group: HTMLElement; at: number; fade: number }[] = []
   private _runWipes: Animation[] = []
-  private _blockified = false
+  private _borrowed = new Map<string, { was: string; priority: string; set: string }>()
   private _wrapHeld = false
   private _isRTL = false
   private _value = ''
@@ -696,6 +696,26 @@ class Scritto extends ServerSafeHTMLElement {
     return (offset: number) => (step * Math.min(Math.max(offset - lo, 0), reach)) / reach
   }
 
+  _borrow(prop: string, value: string) {
+    let held = this._borrowed.get(prop)
+    if (!held) {
+      held = { was: this.style.getPropertyValue(prop), priority: this.style.getPropertyPriority(prop), set: '' }
+      this._borrowed.set(prop, held)
+    }
+    this.style.setProperty(prop, value)
+    held.set = this.style.getPropertyValue(prop)
+  }
+
+  // What the page wrote during the roll wins.
+  _giveBack() {
+    for (const [prop, held] of this._borrowed) {
+      if (this.style.getPropertyValue(prop) !== held.set) continue
+      if (held.was) this.style.setProperty(prop, held.was, held.priority)
+      else this.style.removeProperty(prop)
+    }
+    this._borrowed.clear()
+  }
+
   private _transitionWidth(fromW: number, toW: number, edge: number) {
     if (this._widthAnims.length && this._widthTiming) {
       const elapsed = Number(this._widthAnims[0].currentTime ?? 0)
@@ -715,19 +735,18 @@ class Scritto extends ServerSafeHTMLElement {
     if (css.display === 'inline') {
       const top = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.borderTopWidth) || 0)
       const bottom = (parseFloat(css.paddingBottom) || 0) + (parseFloat(css.borderBottomWidth) || 0)
-      this.style.display = 'inline-block'
-      if (top) this.style.marginTop = `${-top}px`
-      if (bottom) this.style.marginBottom = `${-bottom}px`
-      this._blockified = true
+      this._borrow('display', 'inline-block')
+      if (top) this._borrow('margin-top', `${-top}px`)
+      if (bottom) this._borrow('margin-bottom', `${-bottom}px`)
     }
-    this.style.textAlign = 'start'
+    this._borrow('text-align', 'start')
     this._holdWrap(true)
     const total = this.transition.duration + this._exitTail
     const envelope = this._inkEnvelope(fromW, toW, total)
     const timing = { duration: total, easing: envelope ? 'linear' : SHRINK_EASING, fill: 'forwards' as const }
-    this.style.flexShrink = '0'
+    this._borrow('flex-shrink', '0')
     const slack = edgeSlackPx(this)
-    this.style.marginInlineEnd = `${-slack}px`
+    this._borrow('margin-inline-end', `${-slack}px`)
     // Pinned to the two-keyframe track while the shifts are measured; the envelope goes on after.
     const anim = onClock(this.animate({ width: [`${fromW + slack}px`, `${toW + slack}px`] }, timing))
     anim.id = WIDTH_ANIM
@@ -873,18 +892,8 @@ class Scritto extends ServerSafeHTMLElement {
     this._widthTiming = null
     this._widthDx = 0
     this._widthTravel = null
-    this.style.flexShrink = ''
-    if (this._blockified) {
-      this.style.display = ''
-      this.style.paddingTop = ''
-      this.style.paddingBottom = ''
-      this.style.marginTop = ''
-      this.style.marginBottom = ''
-      this._blockified = false
-    }
-    this.style.textAlign = ''
+    this._giveBack()
     this._holdWrap(false)
-    this.style.marginInlineEnd = ''
     this._clearBand()
   }
 

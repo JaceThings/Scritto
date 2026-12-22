@@ -44,6 +44,8 @@ type FlowHost = HTMLElement & {
   _finalReach?: () => number
   _readBand?: () => void
   _holdBand?: () => void
+  _borrow?: (prop: string, value: string) => void
+  _giveBack?: () => void
   _rollCopies?: (glyphs: Rolling[], isOut: boolean, onDone?: () => void) => number
 }
 type Box = { left: number; top: number; width: number; height: number }
@@ -530,11 +532,7 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     if (!host) return
     host._holdWrap?.(false)
     for (const anim of host.getAnimations()) if (anim.id === WIDTH_ANIM) anim.cancel()
-    host.style.width = ''
-    host.style.marginInlineEnd = ''
-    host.style.removeProperty(FLOW_SLACK_VAR)
-    host.style.display = ''
-    host.style.textAlign = ''
+    host._giveBack?.()
     host._clearBand?.()
   }
 
@@ -742,12 +740,12 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     if (Math.abs(toW - fromW) < 0.5) return
     // Free to wrap, ink in a box held narrower than itself takes a second line for the whole roll.
     host._holdWrap?.(true)
-    host.style.display = 'inline-block'
+    host._borrow?.('display', 'inline-block')
     const slack = edgeSlackPx(host)
-    host.style.setProperty(FLOW_SLACK_VAR, `${slack}px`)
-    host.style.width = `${fromW + slack}px`
-    host.style.marginInlineEnd = `${toW - fromW - slack}px`
-    host.style.textAlign = 'start'
+    host._borrow?.(FLOW_SLACK_VAR, `${slack}px`)
+    host._borrow?.('width', `${fromW + slack}px`)
+    host._borrow?.('margin-inline-end', `${toW - fromW - slack}px`)
+    host._borrow?.('text-align', 'start')
     const anim = play(
       host,
       [

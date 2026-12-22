@@ -626,6 +626,45 @@ addCase('flow: a flow follows a direction that changes after connect', async (pa
   return [got, [true, true]]
 })
 
+addCase('flow: a roll gives back the inline styles the page put on a value', async (page) => {
+  await load(
+    page,
+    '<div style="width:320px"><scritto-flow>You have <scritto-text id="a" style="display:inline-block;width:120px;margin-inline-end:10px;text-align:center">5</scritto-text> new messages.</scritto-flow></div>' +
+      '<div style="width:320px"><scritto-text id="b" style="text-align:center;margin-inline-end:10px;flex-shrink:1">5</scritto-text></div>',
+  )
+  const got = await page.evaluate(async () => {
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    const a = document.querySelector('#a') as any
+    const b = document.querySelector('#b') as any
+    a.setOptions({ respectMotionPreference: false, transition: { duration: 200 } })
+    b.setOptions({ respectMotionPreference: false, transition: { duration: 200 } })
+    let borrowed = false
+    let low = Infinity
+    let high = 0
+    const sample = () => {
+      borrowed = borrowed || b.style.flexShrink === '0'
+      const width = b.getBoundingClientRect().width
+      low = Math.min(low, width)
+      high = Math.max(high, width)
+    }
+    const timer = setInterval(sample, 20)
+    a.update('12,345,678')
+    b.update('12,345,678')
+    await wait(120)
+    clearInterval(timer)
+    sample()
+    await wait(1000)
+    const read = (el: any, props: string[]) => props.map((prop) => el.style.getPropertyValue(prop))
+    return [
+      read(a, ['display', 'width', 'margin-inline-end', 'text-align']),
+      read(b, ['text-align', 'margin-inline-end', 'flex-shrink']),
+      borrowed,
+      high - low > 5,
+    ]
+  })
+  return [got, [['inline-block', '120px', '10px', 'center'], ['center', '10px', '1'], true, true]]
+})
+
 const browser = await chromium.launch()
 let failed = 0
 for (const [name, run] of cases) {
