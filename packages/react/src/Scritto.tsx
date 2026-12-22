@@ -22,11 +22,11 @@ const Scritto = ({ value, trend = 0, transition, respectMotionPreference = true,
 
   return (
     <scritto-text
-      ref={ref}
       role="img"
       aria-label={value + ''}
       class={className}
       {...rest}
+      ref={ref}
       suppressHydrationWarning
       dangerouslySetInnerHTML={{ __html: BROWSER ? '' : escapeHtml(value + '') }}
     />
