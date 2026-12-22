@@ -160,7 +160,7 @@ const lowerBound = (words: HTMLElement[], target: number) => {
 }
 
 /** Text a flow leaves alone: values and words it already holds, its own ghosts, and elements an HTML span would break. */
-const SEALED = 'scritto-text,[data-word],[data-wrap-clip],svg,style,textarea'
+const SEALED = 'scritto-text,[data-word],[data-wrap-clip],svg,math,script,style,textarea'
 
 const wordify = (root: HTMLElement) => {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)

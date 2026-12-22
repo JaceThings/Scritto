@@ -526,6 +526,24 @@ addCase('easing: a custom easing keeps old and new ink apart', async (page) => {
   return [got, [false, false, 0, 0.77]]
 })
 
+addCase('flow: script and math inside a flow are left whole', async (page) => {
+  await load(
+    page,
+    '<scritto-flow><script type="application/json" id="s">{"a": 1}</script><math id="m"><mi id="mi">x</mi><mo>+</mo><mi>y</mi></math></scritto-flow><script type="application/json" id="s0">{"a": 1}</script>',
+  )
+  const got = await page.evaluate(() => {
+    const s = document.querySelector('#s') as HTMLScriptElement
+    const s0 = document.querySelector('#s0') as HTMLScriptElement
+    return [
+      s.text === s0.text,
+      s.text,
+      document.querySelector('#m')!.querySelectorAll('[data-word]').length,
+      document.querySelector('#mi')!.querySelectorAll('[data-word]').length,
+    ]
+  })
+  return [got, [true, '{"a": 1}', 0, 0]]
+})
+
 const browser = await chromium.launch()
 let failed = 0
 for (const [name, run] of cases) {
