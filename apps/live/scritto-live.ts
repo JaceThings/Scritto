@@ -725,14 +725,15 @@ export default {
     if (url.pathname === '/live' && req.headers.get('upgrade') === 'websocket') {
       if (!mayConnect(req, env)) return json({ error: 'origin not allowed' }, 403)
       const runtime = getRuntime(env)
+      // Hashed before the cap is read: an await between the two would let a burst through together.
+      // Pinned at upgrade so a later handshake cannot inherit this budget key.
+      const ipHash = await ipKey(req, env)
       if (runtime.sockets.size >= SOCKET_MAX) return json({ error: 'too many listeners' }, 503)
       const identity = { sid: url.searchParams.get('sid'), vid: url.searchParams.get('vid') }
       const sid = idAt(identity, 'sid')
       // The vid is validated but not carried: only /hello mints an ordinal.
       if (!sid || !idAt(identity, 'vid')) return json({ error: 'identity required' }, 400)
-      // Pinned at upgrade so a later handshake cannot inherit this budget key.
-      const data = { runtime, sid, ipHash: await ipKey(req, env) }
-      if (ctx.upgrade(req, { data })) return
+      if (ctx.upgrade(req, { data: { runtime, sid, ipHash } })) return
     }
     if (url.pathname === '/hello' && req.method === 'POST') return hello(req, env, ctx)
     if (url.pathname === '/beat' && req.method === 'POST') return beat(req, env)
