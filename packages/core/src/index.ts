@@ -338,10 +338,7 @@ class Scritto extends ServerSafeHTMLElement {
 
   _commitAnimated() {
     const plan = this._readyPlan
-    if (!plan) {
-      this._reset()
-      return
-    }
+    if (!plan) return
     this._cancelTracked()
     this._exitTail = 0
     this._exitFlush = flushes
