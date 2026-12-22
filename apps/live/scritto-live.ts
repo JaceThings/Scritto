@@ -462,15 +462,16 @@ const identify = async (env: Env, vid: string, ipHash: string) => {
   return Number(you) || 0
 }
 
+// One script, so a dropped connection cannot leave a gate without an expiry. A gate already stuck that way gets one.
+const GATE_LUA = `
+if redis.call('SET', KEYS[1], 1, 'NX', 'EX', ARGV[1]) then return redis.call('INCR', KEYS[2]) end
+if redis.call('TTL', KEYS[1]) == -1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return false
+`
+
 const gatedIncr = async (env: Env, gate: string, counter: string, ttl: number) => {
-  const gateKey = key(env, gate)
-  const n = Number(await env.redis.send('INCR', [gateKey]))
-  if (n !== 1) return null
-  const [, total] = await Promise.all([
-    env.redis.send('EXPIRE', [gateKey, String(ttl)]),
-    env.redis.incr(key(env, counter)),
-  ] as const)
-  return total
+  const total = await env.redis.send('EVAL', [GATE_LUA, '2', key(env, gate), key(env, counter), String(ttl)])
+  return total === null ? null : Number(total)
 }
 
 const readBody = async (req: Request): Promise<Body> => {
