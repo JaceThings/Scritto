@@ -74,7 +74,6 @@ export const createChar = (text: string): Char => {
   const el = CHAR_POOL.pop()
   if (!el) return createEl('span', 'char', text)
   el.pooled = false
-  resetAnim(el)
   el.textContent = text
   return el
 }
@@ -82,9 +81,11 @@ export const createChar = (text: string): Char => {
 export const releaseChar = (el: Char) => {
   if (el.pooled) return
   el.pooled = true
+  // Chromium lists no animations on a detached node, so one released there may still hold a roll: it is not reused.
+  const clean = el.isConnected
   resetAnim(el)
   el.remove()
-  if (CHAR_POOL.length < CHAR_POOL_MAX) CHAR_POOL.push(el)
+  if (clean && CHAR_POOL.length < CHAR_POOL_MAX) CHAR_POOL.push(el)
 }
 
 const cancelAnim = (el: HTMLElement) => {

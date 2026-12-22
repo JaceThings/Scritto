@@ -144,6 +144,17 @@ const layoutStart = (el: HTMLElement, rtl: boolean) => {
   return rtl ? center + width * 0.5 : center - width * 0.5
 }
 
+type Caught = { running: Animation[]; from: { opacity: string; transform: string; filter: string } }
+
+/** A glyph caught mid-roll leaves from how it looks now: on top of its arrival it would fade up first. */
+const caughtMid = (el: HTMLElement): Caught | undefined => {
+  if (el.textContent === SPACE) return
+  const running = el.getAnimations()
+  if (!running.length) return
+  const { opacity, transform, filter } = getComputedStyle(el)
+  return { running, from: { opacity, transform, filter } }
+}
+
 const pending = new Set<Scritto>()
 let flushScheduled = false
 let flushes = 0
@@ -973,10 +984,10 @@ class Scritto extends ServerSafeHTMLElement {
     reconcileWords(this._suffix, chars, midEnd, midEnd + suffixCount)
     reconcileWords(this._tail, chars, midEnd + suffixCount, chars.length)
     // A survivor owns its roll: clear its inline style, which its effect outranks, rather than cancel it.
+    // A fresh glyph has none: the pool only holds clean ones.
     const kept = new Set(this._chars)
     for (let i = 0; i < chars.length; i++) {
       if (kept.has(chars[i])) clearAnimStyle(chars[i])
-      else resetAnim(chars[i])
     }
     this._chars = chars
   }
@@ -1055,12 +1066,14 @@ class Scritto extends ServerSafeHTMLElement {
   private _startExits(trend: number, delayAt: (offset: number) => number, duration = this.transition.duration) {
     const queue = this._exitQueue
     this._exitQueue = []
+    // Every read before any roll starts: one between two starts costs a style pass per glyph.
+    const caught = new Map(queue.flatMap(({ nodes }) => nodes.map((node) => [node, caughtMid(node)] as const)))
     for (const { group, nodes, glyphs, entry } of queue) {
       let left = nodes.length
       for (let i = 0; i < nodes.length; i++) {
         const delay = delayAt(glyphs[i].offset)
         this._exitTail = Math.max(this._exitTail, delay)
-        this._animateChar(nodes[i], true, trend, delay, duration, () => {
+        this._animateChar(nodes[i], true, trend, delay, duration, caught.get(nodes[i]), () => {
           // Already released; releasing again would take a live glyph.
           if (nodes[i].parentNode !== group) return
           releaseChar(nodes[i])
@@ -1106,7 +1119,15 @@ class Scritto extends ServerSafeHTMLElement {
       const delay = isOut ? Math.min(delayAt(offset), Math.max(by - seen, 0)) : Math.max(delayAt(offset), by - seen)
       // However soon its place is taken, it fades: gone at once, it would blink out.
       const ms = isOut ? duration * Math.min(Math.max(by / seen, 0.25), 1) : duration
-      this._animateChar(el, isOut, trend, delay, ms, isOut ? () => !--left && onDone?.() : undefined)
+      this._animateChar(
+        el,
+        isOut,
+        trend,
+        delay,
+        ms,
+        isOut ? caughtMid(el) : undefined,
+        isOut ? () => !--left && onDone?.() : undefined,
+      )
       end = Math.max(end, delay + ms)
     }
     return end
@@ -1145,21 +1166,14 @@ class Scritto extends ServerSafeHTMLElement {
     trend: number,
     delay: number,
     duration = this.transition.duration,
+    caught?: Caught,
     onFinish?: () => void,
   ) {
     const dir = isOut ? -1 : 1
     const transform = `translateY(${dir * trend * CONFIG.y}em) scale(${CONFIG.scale}) rotateZ(${CONFIG.rotate}deg)`
     const filter = `blur(${CONFIG.blur}em)`
-    // Caught mid-arrival it leaves from how it looks now: on top of its arrival it would fade up first.
-    let from: { opacity: string; transform: string; filter: string } | null = null
-    if (isOut && el.textContent !== SPACE) {
-      const running = el.getAnimations()
-      if (running.length) {
-        const cs = getComputedStyle(el)
-        from = { opacity: cs.opacity, transform: cs.transform, filter: cs.filter }
-        for (const a of running) a.cancel()
-      }
-    }
+    const from = caught?.from
+    if (caught) for (const a of caught.running) a.cancel()
     // A space runs a no-op animation so it holds its slot on the glyphs' clock.
     const anim = onClock(
       el.animate(
