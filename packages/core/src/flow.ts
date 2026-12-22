@@ -159,6 +159,9 @@ const lowerBound = (words: HTMLElement[], target: number) => {
   return lo
 }
 
+/** Text a flow leaves alone: values and words it already holds, its own ghosts, and elements an HTML span would break. */
+const SEALED = 'scritto-text,[data-word],[data-wrap-clip],svg,style,textarea'
+
 const wordify = (root: HTMLElement) => {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   const nodes: Text[] = []
@@ -166,7 +169,8 @@ const wordify = (root: HTMLElement) => {
     if (walker.currentNode instanceof Text) nodes.push(walker.currentNode)
   }
   for (const node of nodes) {
-    if (node.parentElement?.closest('scritto-text')) continue
+    const sealed = node.parentElement?.closest(SEALED)
+    if (sealed && root.contains(sealed)) continue
     const parts = node.textContent?.split(/(\s+)/) ?? []
     // A lone token has no whitespace to split on, and left bare it jumps while the words around it slide.
     if (!parts.some((part) => part && !/^\s+$/.test(part))) continue
