@@ -505,9 +505,6 @@ class ScrittoFlow extends ServerSafeHTMLElement {
   private _fitClip() {
     // Portals already hold each ghost to its line; a band over them squares their ramps.
     this._clip.style.maskImage = this._portals ? 'none' : CLIP_MASK
-    // Back to the band's own box: an empty value would drop its bottom and fold it to nothing.
-    this._clip.style.bottom = '0'
-    this._clip.style.height = ''
     const left = Math.min(this._fromPad.left, this._toPad.left)
     const right = Math.min(this._fromPad.right, this._toPad.right)
     this._clip.style.left = left ? `calc(${left}px - ${GUTTER})` : `-${GUTTER}`
@@ -547,6 +544,9 @@ class ScrittoFlow extends ServerSafeHTMLElement {
     this._heightTo = 0
     // At rest the clip keeps its band: portals only stand in for it while they run.
     this._clip.style.maskImage = CLIP_MASK
+    // Back to the band's own box: an empty value would drop its bottom and fold it to nothing.
+    this._clip.style.bottom = '0'
+    this._clip.style.height = ''
     clearTimeout(this._settleTimer)
     this._settleTimer = undefined
     for (const ride of this._rides) {

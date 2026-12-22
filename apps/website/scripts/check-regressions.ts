@@ -544,6 +544,45 @@ addCase('flow: script and math inside a flow are left whole', async (page) => {
   return [got, [true, '{"a": 1}', 0, 0]]
 })
 
+addCase('flow: an interrupted height ease folds the clip back', async (page) => {
+  const text = (id: string, v: string) =>
+    `You have <scritto-text id=${id}>${v}</scritto-text> unread messages in your inbox today and a tail of words.`
+  await load(
+    page,
+    `<div style="width:160px"><scritto-flow id="fa">${text('a', '1,234,567,890')}</scritto-flow></div>
+     <div style="width:160px"><scritto-flow id="fb">${text('b', '1,234,567,890')}</scritto-flow></div>
+     <div style="width:160px"><scritto-flow id="fc">${text('c', '1,234,567,890')}</scritto-flow></div>
+     <div id="dest" style="width:160px"></div>`,
+  )
+  const got = await page.evaluate(async () => {
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    const a = document.querySelector('#a') as any
+    const b = document.querySelector('#b') as any
+    const c = document.querySelector('#c') as any
+    for (const host of [a, b, c]) host.setOptions({ respectMotionPreference: false, transition: { duration: 500 } })
+    a.update('2')
+    b.update('2')
+    c.update('2')
+    await wait(60)
+    a.update('3', false)
+    document.querySelector('#dest')!.appendChild(document.querySelector('#fb')!)
+    const fc = document.querySelector('#fc') as HTMLElement
+    const sc = fc.parentElement!
+    const next = fc.nextSibling
+    fc.remove()
+    sc.insertBefore(fc, next)
+    await wait(2000)
+    const stuck = (flowId: string) => {
+      const flow = document.querySelector('#' + flowId) as HTMLElement
+      const clip = flow.querySelector(':scope > [data-wrap-clip]') as HTMLElement
+      const over = clip.getBoundingClientRect().bottom - flow.getBoundingClientRect().bottom
+      return over > 1 && clip.style.height !== ''
+    }
+    return [stuck('fa'), stuck('fb'), stuck('fc')]
+  })
+  return [got, [false, false, false]]
+})
+
 const browser = await chromium.launch()
 let failed = 0
 for (const [name, run] of cases) {
