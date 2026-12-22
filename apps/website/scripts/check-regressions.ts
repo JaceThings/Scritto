@@ -1,12 +1,12 @@
 // Guards every core bug fixed in this sweep so none comes back: text already
 // in the tag seeds the value, same-tick updates read their direction from the
 // value on show, a roll survives landing back on the same text, date and range
-// hyphens are not minus signs, page overflow does not clip animation, an empty
-// value flush with the edge rolls in, a background tab piles up no ghosts, a
-// roll runs in full when the page clock has stopped, re-centred rides clear on
-// landing, a moved flow keeps its words whole and leaves svg, style and
-// textarea alone, and a detached host never revives a pooled glyph. Run with
-// `bun run check:regressions`.
+// hyphens are not minus signs, versions, bare decimals and lists count number
+// by number, page overflow does not clip animation, an empty value flush with
+// the edge rolls in, a background tab piles up no ghosts, a roll runs in full
+// when the page clock has stopped, re-centred rides clear on landing, a moved
+// flow keeps its words whole and leaves svg, style and textarea alone, and a
+// detached host never revives a pooled glyph. Run with `bun run check:regressions`.
 import { chromium, type Page } from 'playwright'
 
 const bundle = await Bun.build({
@@ -107,6 +107,13 @@ const TREND_CASES: [from: string, to: string, want: 'up' | 'down'][] = [
   ['1,000', '999', 'down'],
   ['5 - 3', '5 - 4', 'up'],
   ['555-0100', '555-0101', 'up'],
+  ['1.9.0', '1.10.0', 'up'],
+  ['1.10.0', '1.9.0', 'down'],
+  ['10.0.0.9', '10.0.0.10', 'up'],
+  ['.95', '1.05', 'up'],
+  ['1.05', '.95', 'down'],
+  ['9, 10', '10, 9', 'up'],
+  ['1,999', '2,000', 'up'],
 ]
 for (const [from, to, want] of TREND_CASES) {
   addCase(`trend: ${from} -> ${to}`, async (page) => {
