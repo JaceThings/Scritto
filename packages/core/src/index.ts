@@ -455,7 +455,11 @@ class Scritto extends ServerSafeHTMLElement {
     // Alone, a re-centred value moves as one label: its new and old ink ride with the kept text instead of standing apart from it.
     if (!inFlow && Math.abs(prefixDx) >= 0.5) {
       const timing = { duration: total, easing: SHRINK_EASING, fill: 'both' as const }
-      for (const el of plan.enters) this._rides.push(onClock(el.animate({ translate: [`${prefixDx}px`, '0px'] }, timing)))
+      for (const el of plan.enters) {
+        const ride = onClock(el.animate({ translate: [`${prefixDx}px`, '0px'] }, timing))
+        ride.onfinish = finishIdentityAnim
+        this._rides.push(ride)
+      }
       for (const [group] of this._exitingChars) {
         this._rides.push(onClock(group.animate({ translate: ['0px', `${-prefixDx}px`] }, timing)))
       }
