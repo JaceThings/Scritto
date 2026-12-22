@@ -252,7 +252,11 @@ class Scritto extends ServerSafeHTMLElement {
 
   connectedCallback() {
     // Not in the constructor: adding children there makes createElement() fail.
-    if (this._plain.parentNode !== this) this.append(this._plain)
+    if (this._plain.parentNode !== this) {
+      // Server-rendered or cloned, text already in the tag is the starting value.
+      if (!this._value) this._value = this._plain.nodeValue = (this.textContent ?? '').trim()
+      this.replaceChildren(this._plain)
+    }
     this._isRTL = getComputedStyle(this).direction === 'rtl'
     this._render()
   }
