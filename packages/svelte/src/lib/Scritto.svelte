@@ -1,6 +1,6 @@
 <script lang="ts">
   import '@scritto/core';
-  import { type ScrittoProps, type Scritto as ScrittoElement, BROWSER } from '@scritto/core';
+  import { type ScrittoProps, type Scritto as ScrittoElement } from '@scritto/core';
   import type { HTMLAttributes } from 'svelte/elements';
   import { onMount, untrack } from 'svelte';
 
@@ -14,6 +14,9 @@
     animated = true,
     ...rest
   }: ScrittoProps & HTMLAttributes<HTMLElement> = $props();
+
+  // Rendered once and left to the element after that: emptied in the browser, it would take the server's text with it.
+  const initial = untrack(() => value);
 
   let text = $state<ScrittoElement>()!;
   let isMounted = false;
@@ -35,5 +38,5 @@
 </script>
 
 <scritto-text bind:this={text} role="img" aria-label={value} {...rest}>
-  {BROWSER ? '' : value}
+  {initial}
 </scritto-text>
