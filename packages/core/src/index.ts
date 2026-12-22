@@ -277,7 +277,8 @@ class Scritto extends ServerSafeHTMLElement {
   update(v: Value, withAnimation = true) {
     v = v + ''
     if (v === this._value) return
-    this._prevValue = this._value
+    // Several updates in one tick roll once, from the value still on show.
+    if (!pending.has(this)) this._prevValue = this._value
     this._value = v
     this._plain.nodeValue = v
     const animate =
