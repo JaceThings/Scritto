@@ -58,9 +58,8 @@ onMounted(() => {
 <template>
   <scritto-text
     ref="el"
-    v-bind="$attrs"
+    v-bind="BROWSER ? $attrs : { ...$attrs, textContent: (value ?? '') + '' }"
     role="img"
     :aria-label="(value ?? '') + ''"
-    v-html="BROWSER ? '' : (value ?? '') + ''"
   />
 </template>
