@@ -236,7 +236,8 @@ const LETTER = /\p{L}/u
 
 const GROUP_WIDTH = 2
 
-const NUMBER = /[-\u2212]?\d[\d,_' \u00A0\u202F]*(?:\.\d+)?/g
+// A hyphen straight after a letter or a digit joins a date, a range or a code; it is not a minus sign.
+const NUMBER = /(?:(?<![\p{L}\d])[-\u2212])?\d[\d,_' \u00A0\u202F]*(?:\.\d+)?/gu
 
 const numbersOf = (value: string) => {
   const out: number[] = []
