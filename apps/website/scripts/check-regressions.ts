@@ -2,10 +2,11 @@
 // in the tag seeds the value, same-tick updates read their direction from the
 // value on show, a roll survives landing back on the same text, date and range
 // hyphens are not minus signs, page overflow does not clip animation, an empty
-// value flush with the edge rolls in, a background tab piles up no ghosts,
-// re-centred rides clear on landing, a moved flow keeps its words whole and
-// leaves svg, style and textarea alone, and a detached host never revives a
-// pooled glyph. Run with `bun run check:regressions`.
+// value flush with the edge rolls in, a background tab piles up no ghosts, a
+// roll runs in full when the page clock has stopped, re-centred rides clear on
+// landing, a moved flow keeps its words whole and leaves svg, style and
+// textarea alone, and a detached host never revives a pooled glyph. Run with
+// `bun run check:regressions`.
 import { chromium, type Page } from 'playwright'
 
 const bundle = await Bun.build({
@@ -185,6 +186,20 @@ addCase('background: an update in a hidden tab sets the value without a roll', a
     return [animate, el.value, el.shadowRoot.querySelector('.exits').children.length]
   })
   return [got, [false, '2', 0]]
+})
+
+addCase('clock: a roll runs in full when the page clock has stopped, as firefox does when idle', async (page) => {
+  await load(page, '<scritto-text id="a"></scritto-text>')
+  const got = await page.evaluate(async () => {
+    const el = document.querySelector('#a') as any
+    el.value = '5'
+    const stopped = performance.now() - 900
+    Object.defineProperty(document.timeline, 'currentTime', { configurable: true, get: () => stopped })
+    el.update('6')
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    return el.shadowRoot.querySelectorAll('.exits .char').length
+  })
+  return [got, 1]
 })
 
 addCase('interrupt: a same-tick there-and-back leaves the roll running', async (page) => {
