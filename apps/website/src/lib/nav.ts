@@ -60,17 +60,22 @@ const ensureSheets = (doc: Document) => {
   )
 }
 
+let leaving: Animation | undefined
+
 /**
  * Home comes and goes with the route. Leaving, it is taken out of the flow
  * first, so the siblings close the gap while it fades where it stood.
  */
 const toggleHome = (nav: HTMLElement, show: boolean) => {
   const home = nav.querySelector<HTMLElement>('.nav-home')
-  if (!home || home.hidden === !show) return
+  if (!home || (!home.hidden && !leaving) === show) return
   const siblings = [...nav.querySelectorAll<HTMLElement>('.nav-slot:not(.nav-home)')]
   const before = siblings.map((el) => el.getBoundingClientRect().left)
   const timing = { duration: NAV_MS, easing: NAV_EASE }
   if (show) {
+    leaving?.cancel()
+    leaving = undefined
+    home.style.cssText = ''
     home.hidden = false
     home.animate({ opacity: [0, 1], transform: [`translateX(${-NAV_SHIFT}px)`, 'none'] }, timing)
   } else {
@@ -78,7 +83,10 @@ const toggleHome = (nav: HTMLElement, show: boolean) => {
     const origin = nav.getBoundingClientRect()
     home.style.cssText = `position:absolute;left:${left - origin.left}px;top:${top - origin.top}px`
     const fade = home.animate({ opacity: [1, 0], transform: ['none', `translateX(${-NAV_SHIFT}px)`] }, timing)
+    leaving = fade
     void settled(fade).then(() => {
+      if (leaving !== fade) return
+      leaving = undefined
       home.hidden = true
       home.style.cssText = ''
     })
