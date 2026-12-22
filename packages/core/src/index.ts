@@ -170,6 +170,7 @@ const enqueue = (el: Scritto) => {
 const flushAnimated = () => {
   flushScheduled = false
   flushes++
+  const now = performance.now()
   const list = [...pending]
   pending.clear()
   const each = (fn: (el: Scritto) => void) => {
@@ -189,7 +190,7 @@ const flushAnimated = () => {
   flushStats.commit += performance.now() - t
 
   t = performance.now()
-  startClock()
+  startClock(now)
   try {
     each((el) => {
       el._finishAnimated()

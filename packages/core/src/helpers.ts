@@ -162,8 +162,13 @@ export const onLines = (words: { box: { top: number; height: number } }[]) =>
 
 let clock: CSSNumberish | null = null
 
-export const startClock = () => {
-  clock = BROWSER ? document.timeline.currentTime : null
+// Firefox stops the page's clock while nothing moves. A roll pinned to one that far behind is over before it shows,
+// so it is left to start on the next frame.
+const STOPPED_MS = 50
+
+export const startClock = (now: number) => {
+  const time = BROWSER ? document.timeline.currentTime : null
+  clock = typeof time === 'number' && now - time > STOPPED_MS ? null : time
 }
 
 export const stopClock = () => {
