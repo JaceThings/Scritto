@@ -1,5 +1,7 @@
 /// <reference types="vite/client" />
 
+import { read, write } from './storage'
+
 export type Stats = {
   views: number
   uniques: number
@@ -23,10 +25,10 @@ const LAST = 'scritto_last'
 
 // index.html mints these too, so the keys and the pattern must agree.
 const id = (key: string) => {
-  const existing = localStorage.getItem(key)
+  const existing = read('localStorage', key)
   if (existing && /^[a-z0-9-]{8,64}$/i.test(existing)) return existing
   const next = crypto.randomUUID()
-  localStorage.setItem(key, next)
+  write('localStorage', key, next)
   return next
 }
 
@@ -64,7 +66,7 @@ const parseReply = (raw: unknown): Reply | null => {
 
 export const lastStats = (): Stats | null => {
   try {
-    return parseStats(JSON.parse(localStorage.getItem(LAST) ?? 'null'))
+    return parseStats(JSON.parse(read('localStorage', LAST) ?? 'null'))
   } catch {
     return null
   }
@@ -132,7 +134,7 @@ export const connectLive = (onStats: (stats: Stats) => void) => {
         }
       : stats
     latest = next
-    localStorage.setItem(LAST, JSON.stringify(next))
+    write('localStorage', LAST, JSON.stringify(next))
     onStats(next)
   }
 
