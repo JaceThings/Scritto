@@ -8,8 +8,8 @@
 // flow keeps its words whole and leaves svg, style and textarea alone, a
 // detached host never revives a pooled glyph, the value is named for screen
 // readers, a value inside another shadow root sees its clip, one whose
-// direction changes later follows it, and a newline or tab draws as a space.
-// Run with `bun run check:regressions`.
+// direction changes later follows it, a newline or tab draws as a space, and
+// each value has its own transition object. Run with `bun run check:regressions`.
 import { chromium, type Page } from 'playwright'
 
 const bundle = await Bun.build({
@@ -460,6 +460,27 @@ addCase('newline: a newline or tab draws as a space', async (page) => {
       [true, true, true, true],
     ],
   ]
+})
+
+addCase('transition: each value has its own transition object', async (page) => {
+  await load(page, '<scritto-text id="a"></scritto-text><scritto-text id="b"></scritto-text>')
+  const got = await page.evaluate(async () => {
+    const a = document.querySelector('#a') as any
+    const b = document.querySelector('#b') as any
+    a.transition.duration = 123
+    const fresh = document.createElement('scritto-text') as any
+    const bDuration = b.transition.duration
+    const freshDuration = fresh.transition.duration
+    b.setOptions({ respectMotionPreference: false })
+    b.value = '1'
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    b.update('2')
+    await 0
+    const anim = [...b.shadowRoot.querySelectorAll('.section .char')]
+      .flatMap((char: any) => char.getAnimations())[0]
+    return [bDuration, freshDuration, anim?.effect.getTiming().duration]
+  })
+  return [got, [550, 550, 550]]
 })
 
 const browser = await chromium.launch()

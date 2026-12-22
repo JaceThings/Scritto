@@ -249,7 +249,7 @@ class Scritto extends ServerSafeHTMLElement {
   private _readyPlan: Plan | null = null
   private _anims: Animation[] = []
 
-  public transition: Transition = DEFAULT_TRANSITION
+  public transition: Transition = { ...DEFAULT_TRANSITION }
   public trend: Trend = 0
   public edgeFade: EdgeFade = 'auto'
   public respectMotionPreference = true
