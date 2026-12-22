@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 
-import { read, write } from './storage'
+import { read, write as save } from './storage'
 
 export type Stats = {
   views: number
@@ -28,7 +28,7 @@ const id = (key: string) => {
   const existing = read('localStorage', key)
   if (existing && /^[a-z0-9-]{8,64}$/i.test(existing)) return existing
   const next = crypto.randomUUID()
-  write('localStorage', key, next)
+  save('localStorage', key, next)
   return next
 }
 
@@ -134,7 +134,7 @@ export const connectLive = (onStats: (stats: Stats) => void) => {
         }
       : stats
     latest = next
-    write('localStorage', LAST, JSON.stringify(next))
+    save('localStorage', LAST, JSON.stringify(next))
     onStats(next)
   }
 
