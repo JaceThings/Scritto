@@ -7,7 +7,7 @@ import { type HTMLAttributes, useLayoutEffect, useRef } from 'react';
 const escapeHtml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
 type Props = ScrittoProps & HTMLAttributes<HTMLElement>;
-const Scritto = ({ value, trend = 0, transition, respectMotionPreference = true, bounce = false, edgeFade = 'auto', animated = true, ...rest }: Props) => {
+const Scritto = ({ value, trend = 0, transition, respectMotionPreference = true, bounce = false, edgeFade = 'auto', animated = true, className, ...rest }: Props) => {
   const ref = useRef<ScrittoElement>(null);
   const isMounted = useRef(false);
 
@@ -25,6 +25,7 @@ const Scritto = ({ value, trend = 0, transition, respectMotionPreference = true,
       ref={ref}
       role="img"
       aria-label={value + ''}
+      class={className}
       {...rest}
       suppressHydrationWarning
       dangerouslySetInnerHTML={{ __html: BROWSER ? '' : escapeHtml(value + '') }}
