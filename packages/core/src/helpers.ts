@@ -12,13 +12,17 @@ const CLIP_OVERFLOW = /auto|scroll|hidden|clip/
 const clips = (style: CSSStyleDeclaration) =>
   CLIP_OVERFLOW.test(style.overflow) || CLIP_OVERFLOW.test(style.overflowX) || CLIP_OVERFLOW.test(style.overflowY)
 
+/** Overflow on the page's own scroller applies to the viewport, not to the box that asked for it. */
+const scrollsPage = (el: HTMLElement) =>
+  el === document.documentElement || (el === document.body && !clips(getComputedStyle(document.documentElement)))
+
 export const visibleClip = (el: HTMLElement) => {
   let top = 0
   let left = 0
   let bottom = window.innerHeight
   let right = window.innerWidth
   for (let node = el.parentElement; node; node = node.parentElement) {
-    if (!clips(getComputedStyle(node))) continue
+    if (!clips(getComputedStyle(node)) || scrollsPage(node)) continue
     const rect = node.getBoundingClientRect()
     top = Math.max(top, rect.top)
     left = Math.max(left, rect.left)
