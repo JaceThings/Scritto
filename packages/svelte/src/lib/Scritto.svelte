@@ -6,11 +6,11 @@
 
   const {
     value,
-    trend,
+    trend = 0,
     transition,
-    respectMotionPreference,
-    bounce,
-    edgeFade,
+    respectMotionPreference = true,
+    bounce = false,
+    edgeFade = 'auto',
     animated = true,
     ...rest
   }: ScrittoProps & HTMLAttributes<HTMLElement> = $props();

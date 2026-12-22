@@ -17,11 +17,11 @@ const Scritto = (props: Props) => {
   createEffect(() => {
     if (ref) {
       ref.setOptions({
-        trend: p.trend,
+        trend: p.trend ?? 0,
         transition: p.transition,
-        respectMotionPreference: p.respectMotionPreference,
-        bounce: p.bounce,
-        edgeFade: p.edgeFade,
+        respectMotionPreference: p.respectMotionPreference ?? true,
+        bounce: p.bounce ?? false,
+        edgeFade: p.edgeFade ?? 'auto',
       })
     }
   })

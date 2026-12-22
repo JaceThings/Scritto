@@ -5,7 +5,7 @@ import { type ScrittoProps, type Scritto as ScrittoElement, BROWSER } from '@scr
 import { type HTMLAttributes, useLayoutEffect, useRef } from 'react';
 
 type Props = ScrittoProps & HTMLAttributes<HTMLElement>;
-const Scritto = ({ value, trend, transition, respectMotionPreference, bounce, edgeFade, animated = true, ...rest }: Props) => {
+const Scritto = ({ value, trend = 0, transition, respectMotionPreference = true, bounce = false, edgeFade = 'auto', animated = true, ...rest }: Props) => {
   const ref = useRef<ScrittoElement>(null);
   const isMounted = useRef(false);
 
