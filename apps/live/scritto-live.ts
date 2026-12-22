@@ -41,7 +41,7 @@ type Runtime = {
   sidSockets: Map<string, Set<Socket>>
   totals: Totals
   here: number
-  ready: Promise<void>
+  ready: Promise<void> | null
   presence: Promise<void>
   subscriber: Bun.RedisClient | null
   subscribing: boolean
@@ -258,7 +258,7 @@ const closeSocket = (ws: Socket) => {
   if (peers.size) return
   data.runtime.sidSockets.delete(data.sid)
   data.runtime.presence = data.runtime.presence.then(async () => {
-    await data.runtime.ready
+    await whenReady(data.runtime)
     const here = await setSocketPresence(data.runtime, data.sid, false)
     data.runtime.here = here
     broadcast(data.runtime, snapshot(data.runtime))
@@ -335,8 +335,15 @@ const initializeRuntime = async (runtime: Runtime) => {
   runtime.here = await zcard(runtime.env, 'here')
 }
 
+// Redis can be down for the first request, so a failed start is left for the next one to retry.
+const whenReady = (runtime: Runtime) =>
+  (runtime.ready ??= initializeRuntime(runtime).catch((error) => {
+    runtime.ready = null
+    throw error
+  }))
+
 const refreshCounters = async (runtime: Runtime) => {
-  await runtime.ready
+  await whenReady(runtime)
   const previous = runtime.totals
   const fresh = await counters(runtime.env)
   runtime.totals = fresh
@@ -353,13 +360,13 @@ const getRuntime = (env: Env) => {
     sidSockets: new Map(),
     totals: { views: 0, uniques: 0, clicks: 0, npm: 0 },
     here: 0,
-    ready: Promise.resolve(),
+    ready: null,
     presence: Promise.resolve(),
     subscriber: null,
     subscribing: false,
     subscriberRetry: null,
   }
-  runtime.ready = initializeRuntime(runtime)
+  whenReady(runtime).catch(() => {})
   runtimes.set(env, runtime)
   void startSubscriber(runtime)
   setInterval(() => void refreshCounters(runtime).catch(() => {}), COUNTER_REFRESH_MS)
@@ -473,7 +480,7 @@ const readBody = async (req: Request): Promise<Body> => {
 
 const hello = async (req: Request, env: Env, ctx: Ctx) => {
   const runtime = getRuntime(env)
-  await runtime.ready
+  await whenReady(runtime)
   const body = await readBody(req)
   const vid = body.vid ?? crypto.randomUUID()
   const sid = body.sid ?? crypto.randomUUID()
@@ -493,7 +500,7 @@ const hello = async (req: Request, env: Env, ctx: Ctx) => {
 
 const beat = async (req: Request, env: Env) => {
   const runtime = getRuntime(env)
-  await runtime.ready
+  await whenReady(runtime)
   const body = await readBody(req)
   if (!body.sid) return json({ error: 'sid required' }, 400)
   const here = await touchPresence(env, body.sid)
@@ -549,7 +556,7 @@ const bank = async (env: Env, ipHash: string, run: string, seq: number): Promise
 
 const click = async (req: Request, env: Env) => {
   const runtime = getRuntime(env)
-  await runtime.ready
+  await whenReady(runtime)
   const { run, seq, sid } = await readBody(req)
   const ipHash = await ipKey(req, env)
   const banking: Promise<Banked> = run && seq !== null
@@ -570,7 +577,7 @@ const click = async (req: Request, env: Env) => {
 
 const stats = async (env: Env) => {
   const runtime = getRuntime(env)
-  await runtime.ready
+  await whenReady(runtime)
   await zremrange(env, 'here', Date.now() - PRESENCE_MS)
   runtime.here = await zcard(env, 'here')
   return json(snapshot(runtime))
@@ -630,7 +637,7 @@ return redis.call('ZCARD', KEYS[1])
 `
 
 const refreshSocketPresence = async (runtime: Runtime) => {
-  await runtime.ready
+  await whenReady(runtime)
   const sids = [...runtime.sidSockets.keys()]
   const now = Date.now()
   const here = await runtime.env.redis.send('EVAL', [
@@ -659,7 +666,7 @@ const openSocket = (ws: Socket) => {
   data.runtime.sidSockets.set(data.sid, peers)
   if (!first) return
   data.runtime.presence = data.runtime.presence.then(async () => {
-    await data.runtime.ready
+    await whenReady(data.runtime)
     const here = await setSocketPresence(data.runtime, data.sid, true)
     data.runtime.here = here
     broadcast(data.runtime, snapshot(data.runtime))
@@ -683,7 +690,7 @@ const socketMessage = async (ws: Socket, message: string | Buffer) => {
   const run = idAt(parsed, 'run')
   const seq = countAt(parsed, 'seq')
   if (!run || seq === null) return
-  await data.runtime.ready
+  await whenReady(data.runtime)
   const result = await bank(data.runtime.env, data.ipHash, run, seq)
   mergeTotals(data.runtime, { clicks: result.clicks })
   const current = snapshot(data.runtime)
