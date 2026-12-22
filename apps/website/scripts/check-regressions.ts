@@ -7,8 +7,9 @@
 // when the page clock has stopped, re-centred rides clear on landing, a moved
 // flow keeps its words whole and leaves svg, style and textarea alone, a
 // detached host never revives a pooled glyph, the value is named for screen
-// readers, a value inside another shadow root sees its clip, and one whose
-// direction changes later follows it. Run with `bun run check:regressions`.
+// readers, a value inside another shadow root sees its clip, one whose
+// direction changes later follows it, and a newline or tab draws as a space.
+// Run with `bun run check:regressions`.
 import { chromium, type Page } from 'playwright'
 
 const bundle = await Bun.build({
@@ -427,6 +428,38 @@ addCase('rtl: a value follows a direction that changes after connect', async (pa
     return [toggled.hasIndent, fresh.hasIndent, Math.abs(toggled.left - fresh.left)]
   })
   return [got, [false, false, 0]]
+})
+
+addCase('newline: a newline or tab draws as a space', async (page) => {
+  await load(page, '<scritto-text id="a"></scritto-text><span id="s" style="white-space:nowrap"></span>')
+  const got = await page.evaluate(async () => {
+    const el = document.querySelector('#a') as any
+    const plain = document.querySelector('#s') as HTMLElement
+    const widths: boolean[] = []
+    const kept: boolean[] = []
+    for (const [name, value] of [
+      ['newline', 'a\nb'],
+      ['crlf', 'a\r\nb'],
+      ['tab', 'a\tb'],
+      ['space', 'a b'],
+    ] as const) {
+      el.value = value
+      plain.textContent = value
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+      widths.push(
+        Math.round(el.getBoundingClientRect().width) === Math.round(plain.getBoundingClientRect().width),
+      )
+      kept.push(el.value === value)
+    }
+    return [widths, kept]
+  })
+  return [
+    got,
+    [
+      [true, true, true, true],
+      [true, true, true, true],
+    ],
+  ]
 })
 
 const browser = await chromium.launch()

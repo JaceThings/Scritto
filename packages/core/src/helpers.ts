@@ -235,10 +235,12 @@ const reconcileChildren = (parent: HTMLElement, nodes: HTMLElement[], start: num
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
 const splitGraphemes = (value: string): string[] => {
+  // The page collapses these to a space before the element is defined, so they are one here too.
+  value = value.replace(/\r\n|[\t\n\f\r]/g, ' ')
   const ascii = new Array<string>(value.length)
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i)
-    if (code > 0x7f || (code === 0x0d && value.charCodeAt(i + 1) === 0x0a)) {
+    if (code > 0x7f) {
       const result: string[] = []
       for (const item of segmenter.segment(value)) result.push(item.segment === ' ' ? SPACE : item.segment)
       return result
