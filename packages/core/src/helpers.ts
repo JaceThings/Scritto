@@ -45,6 +45,8 @@ export const boundsOf = (el: HTMLElement) => {
 }
 
 export const isOnscreen = (el: HTMLElement) => {
+  // No frame runs in a background tab, so a roll started there never ends and its ghosts pile up.
+  if (document.hidden) return false
   const clip = visibleClip(el)
   if (clip.bottom <= clip.top || clip.right <= clip.left) return false
   const rect = el.getBoundingClientRect()
